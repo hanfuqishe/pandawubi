@@ -933,6 +933,15 @@ static int CandTier(const std::string& wordUtf8) {
 }
 int Dictionary::TierOf(const std::string& wordUtf8) { return CandTier(wordUtf8); }
 bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t inputLen) const {
+    // 简码（码正好等于当前输入）永远排在最前：一级/二级/三级简码是"照码打出来的字"，
+    // 不能被学习出来的词顶掉。用户报告：打 t 时 和 消失、打 tf 时 行 消失 —— 因为
+    // 学习过的 thgc 版 / tffu 等 / tfqp 选 这些单字词权重虽低，但 user=1 在
+    // 下面的判定里压倒一切，9 个格子被占满，精确码的简码字直接被截掉。
+    if (sortMode_ != 1 && inputLen >= 1 && inputLen <= 3) {
+        const bool ea = a.code.size() == inputLen;
+        const bool eb = b.code.size() == inputLen;
+        if (ea != eb) return ea;
+    }
     if (a.user != b.user) return a.user;              // 用户词永远最优先
     if (sortMode_ == 0 && a.code.size() != b.code.size()) return a.code.size() < b.code.size();
     // 同码长时词组优先于单字：实测 QQ五笔 就是这个行为（trnt→特性/选择性/我，aaaa→词组/工）。

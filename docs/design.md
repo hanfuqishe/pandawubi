@@ -2086,6 +2086,55 @@ Chromium 的 TSF 会给出几倍屏宽高的包围盒（实测 `3839,2075`），
 验证：`tools/verify.ps1` 全过；`tsf-host -send "trnt [h]hel"` 得 `我hel`，
 日志 `dict modes: sort=0 level1=2`、`shift poll -> english=1 (side=1 both=0 trad=0)`；
 设置窗五页在 168 DPI 下截图（`build/aware-p*.png`）无重叠、无裁切。
+
+## 二·四十九、一级/二级简码被学习词挤出候选窗（2026-11-29）
+
+用户报告：打 `t` 时一级简码「和」不在候选里，打 `tf` 时二级简码「行」也不在了。
+
+排查路径（每一步都排除了一个嫌疑人）：
+
+1. `wubi-cli data\dict-rime.tsv lookup t` → 和排第 1，`lookup tf` → 行排第 1；
+   `data\dict-rime.bin` 用 `build\binlookup.exe`（独立 `Dictionary::LoadBinary` 探针）
+   查也是和/行第 1。→ 词典与二进制索引没问题。
+2. `binlookup.exe` 的探针不加载用户词，于是补一个 `build\candprobe.exe`
+   （`LoadBinary` + `LoadUserWords(user.tsv)` + `Lookup`）。一加上用户词，
+   打 `t` 的前 9 名就变成 `和 禾 版 等 选 造 往 船 待` 之外的错位形态 ——
+   用户词 `版 thgc`、`等 tffu`、`选 tfqp`、`造 tfkp`… 全是 `user=1`。
+3. 在 TSF 侧临时打日志确认（`CANDBG[i]=… code=… w=… user=…`）：9 个格子里 8 个是
+   `user=1` 的学习词，最小权重才 4,000,000，远低于「和」的 427,734,734。
+
+根因（`src/engine/wubi_engine.cpp` `Dictionary::BetterCand`）：
+
+```cpp
+if (a.user != b.user) return a.user;   // 用户词压倒一切
+```
+
+用户词优先级盖过权重，于是 9 个格子被学习出来的单字词占满；`MergeDedupe` 先按
+`maxCandidates` 截断、后做 `level1Mode_` 沉底与 `EnsureExactFirst`，等轮到时
+「和」已经不在 `out` 里，任何后置规则都救不回来。
+
+修法：在 user 判定**之前**插入"简码精确命中优先"，只对 1–3 键输入生效：
+
+```cpp
+if (inputLen >= 1 && inputLen <= 3) {
+    const bool ea = a.code.size() == inputLen;
+    const bool eb = b.code.size() == inputLen;
+    if (ea != eb) return ea;
+}
+```
+
+理由：一级/二级/三级简码是"照码打出来的那个字"，是用户手指记忆的一部分，
+不该被学习词顶掉；四码输入不受影响，`trnt`、`thgc` 等仍按 user/权重排。
+
+修复后实测（`candprobe.exe`，真实 `user.tsv` 2,760 条）：
+
+```
+t  → 和 禾 版 等 选 造 往 船 待
+tf → 行 靠谱 行程 等 选择 选 告诉 造 行政
+```
+
+`t` 与 `tf` 的第一位都回到精确简码；`trnt → 我` 不变。
+真机候选窗截图 `build/fix-t.png` 与之一致。
 ## 三、TSF 外壳（已实现，真机已验证工作）
 
 ```
