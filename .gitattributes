@@ -1,0 +1,27 @@
+# 行尾与二进制：仓库里文本一律存 LF，避免再出现「整文件换行符变化」的假 diff。
+#
+# 事故记录：c35bab3 把 src/tsf/wubi_tsf.cpp、src/engine/wubi_engine.cpp 整文件
+# CRLF->LF，真实改动 9 行，diff 却有 1.2 万行，git blame 基本报废。
+# 有了这份文件，工作区怎么写都不会再改出这种提交；想用 CRLF 的编辑器
+# 请在本地设 git config core.autocrlf false 并按 .editorconfig 走。
+* text=auto eol=lf
+
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.sln   text eol=crlf
+*.vcxproj text eol=crlf
+
+# 数据/资源：不要做任何换行或编码转换
+*.bin   binary
+*.ico   binary
+*.png   binary
+*.dat   binary
+*.tsv   binary
+*.exe   binary
+*.dll   binary
+*.lib   binary
+*.obj   binary
+
+# evidence/ 是逆向分析抓下来的第三方快照（20 万行 JSON），
+# 换算行尾除了制造 24 万行假 diff 没有任何意义
+evidence/** -text

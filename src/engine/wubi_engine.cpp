@@ -603,33 +603,86 @@ long long Dictionary::LoadUserWords(const std::wstring& path) {
     return n;
 }
 
+// 用户词表是**多个进程共写**的文件：输入法在每个宿主进程里各有一份内存词表，
+// 以前 SaveUserWords 直接 trunc 整表重写，等于「最后写的那个进程说了算」——
+// 浏览器里学的词被微信的下一次保存抹掉。这里做两件事：
+//   1) 写之前先把磁盘上别处新学的词并进来（同 code+word 取较大权重），只增不减；
+//   2) 先写 <path>.tmp 再 MoveFileEx(REPLACE_EXISTING)，任何时刻读到的都是完整文件，
+//      进程被强杀也不会留下半截词表。
+namespace {
+class NamedFileLock {
+public:
+    explicit NamedFileLock(const wchar_t* name) {
+        h_ = CreateMutexW(nullptr, FALSE, name);
+        if (h_) owned_ = (WaitForSingleObject(h_, 3000) == WAIT_OBJECT_0);
+    }
+    ~NamedFileLock() {
+        if (h_) { if (owned_) ReleaseMutex(h_); CloseHandle(h_); }
+    }
+    NamedFileLock(const NamedFileLock&) = delete;
+    NamedFileLock& operator=(const NamedFileLock&) = delete;
+private:
+    HANDLE h_ = nullptr;
+    bool owned_ = false;
+};
+}  // namespace
+
 bool Dictionary::SaveUserWords(const std::wstring& path) const {
     std::lock_guard<std::recursive_mutex> g(mu_);
-    std::string out;
-    out.reserve(userIndex_.size() * 24);
-    out += "# wubi user dictionary: code <TAB> word <TAB> weight\n";
-    // 保持稳定输出：按 code 再按权重排序
-    std::vector<const Entry*> list;
-    list.reserve(userIndex_.size());
-    for (const auto& kv : userIndex_) {
-        if (kv.second < entries_.size()) list.push_back(&entries_[kv.second]);
+    NamedFileLock lock(L"Local\\PandaWubi_UserDict");
+
+    std::map<std::string, int64_t> merged;   // key = code \t word
+    {
+        std::ifstream in(path, std::ios::binary);
+        std::string line;
+        while (in && std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            const size_t p1 = line.find('\t');
+            if (p1 == std::string::npos) continue;
+            const size_t p2 = line.find('\t', p1 + 1);
+            std::string code = line.substr(0, p1);
+            std::string word = (p2 == std::string::npos) ? line.substr(p1 + 1)
+                                                         : line.substr(p1 + 1, p2 - p1 - 1);
+            if (code.empty() || word.empty()) continue;
+            int64_t w = 1;
+            if (p2 != std::string::npos) {
+                const std::string ws = line.substr(p2 + 1);
+                if (!ws.empty()) w = std::atoll(ws.c_str());
+            }
+            merged[code + '\t' + word] = w;
+        }
     }
-    std::sort(list.begin(), list.end(), [](const Entry* a, const Entry* b) {
-        if (a->code != b->code) return a->code < b->code;
-        return a->weight > b->weight;
-    });
-    for (const Entry* e : list) {
-        out += e->code;
+    for (const auto& kv : userIndex_) {
+        if (kv.second >= entries_.size()) continue;
+        const Entry& e = entries_[kv.second];
+        int64_t& w = merged[e.code + '\t' + e.word];
+        if (e.weight > w) w = e.weight;
+    }
+
+    std::string out;
+    out.reserve(merged.size() * 24 + 64);
+    out += "# wubi user dictionary: code <TAB> word <TAB> weight\n";
+    for (const auto& kv : merged) {          // std::map 已按 code\tword 排序，输出稳定
+        out += kv.first;
         out += '\t';
-        out += e->word;
-        out += '\t';
-        out += std::to_string((long long)e->weight);
+        out += std::to_string((long long)kv.second);
         out += '\n';
     }
-    std::ofstream os(path, std::ios::binary | std::ios::trunc);
-    if (!os) return false;
-    os.write(out.data(), (std::streamsize)out.size());
-    return os.good();
+
+    const std::wstring tmp = path + L".tmp";
+    {
+        std::ofstream os(tmp, std::ios::binary | std::ios::trunc);
+        if (!os) return false;
+        os.write(out.data(), (std::streamsize)out.size());
+        os.flush();
+        if (!os.good()) { os.close(); DeleteFileW(tmp.c_str()); return false; }
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- 数字转中文

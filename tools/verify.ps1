@@ -317,6 +317,15 @@ if (Test-Path $hostExe) {
 }
 $out = & $cli $dict learnsim 16 2>&1 | Out-String
 Check 'learnsim 节流落盘' ($out -match 'RESULT=PASS' -and $out -match '文件=有') '16 次提交后首位翻转且落盘'
+# 用户词表是多个宿主进程共写的：保存时必须把磁盘上别处学的词并进来。
+# 以前直接 trunc 整表重写，浏览器里学的词会被微信的下一次保存抹掉。
+$uf = Join-Path $ws 'build\user_sim.tsv'
+Remove-Item $uf, "$uf.tmp" -ErrorAction SilentlyContinue
+Set-Content $uf -Encoding ASCII -Value @('# header', "abcd`totherprocess`t42")
+$null = & $cli $dict learnsim 16 2>&1 | Out-String
+$keep = @(Get-Content $uf -ErrorAction SilentlyContinue) -match '^abcd\totherprocess\t42$'
+Check '用户词合并写' ($keep.Count -gt 0 -and -not (Test-Path "$uf.tmp")) '别的进程写的行没被整表重写冲掉，也没有留下 .tmp'
+Remove-Item $uf, "$uf.tmp" -ErrorAction SilentlyContinue
 "— 候选排序可调 / 双端对比工具 —"
 $out = & $cli $dict order 0 2>&1 | Out-String
 Check 'order 模式0' ($out -match 'a\t1:工\t2:区\t3:东') '一级简码在前，其后按频率的二级简码'

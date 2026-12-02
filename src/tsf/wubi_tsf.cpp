@@ -2985,15 +2985,21 @@ static std::wstring TruncForPrompt(const std::wstring& s, size_t maxChars) {
 // （实测到过：新建的短语在别的进程落盘后消失）。追加只会加行，不会删别人的东西。
 static bool AppendUserWordLine(const std::wstring& path, const std::string& code,
                                const std::string& word, long long weight) {
-    FILE* fp = nullptr;
-    if (_wfopen_s(&fp, path.c_str(), L"ab") != 0 || !fp) return false;
-    char line[2048];
-    const int n = sprintf_s(line, sizeof(line), "%s\t%s\t%lld\r\n",
-                            code.c_str(), word.c_str(), weight);
+    // 和 Dictionary::SaveUserWords 抢同一把命名互斥量：那边是「写临时文件再替换」，
+    // 如果它正好在替换，这里的追加就会写进一个马上被丢弃的旧文件里。
+    HANDLE mu = CreateMutexW(nullptr, FALSE, L"Local\\PandaWubi_UserDict");
+    const bool locked = mu && (WaitForSingleObject(mu, 3000) == WAIT_OBJECT_0);
     bool ok = false;
-    if (n > 0 && (size_t)n < sizeof(line)) ok = (fwrite(line, 1, (size_t)n, fp) == (size_t)n);
-    fflush(fp);
-    fclose(fp);
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, path.c_str(), L"ab") == 0 && fp) {
+        char line[2048];
+        const int n = sprintf_s(line, sizeof(line), "%s\t%s\t%lld\r\n",
+                                code.c_str(), word.c_str(), weight);
+        if (n > 0 && (size_t)n < sizeof(line)) ok = (fwrite(line, 1, (size_t)n, fp) == (size_t)n);
+        fflush(fp);
+        fclose(fp);
+    }
+    if (mu) { if (locked) ReleaseMutex(mu); CloseHandle(mu); }
     return ok;
 }
 
