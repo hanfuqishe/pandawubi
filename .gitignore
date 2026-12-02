@@ -1,30 +1,40 @@
 # 构建产物
 build/
+x64/
+x86/
+obj/
+
 # 根目录遗留的对象文件
 *.obj
 *.res
 *.exp
 *.lib
 *.bak
+*.pdb
+*.ilk
 
-# 发布产物里的二进�?dist/*.dll
-dist/*.exe
+# 发布目录整个是编译输出（安装包也生成在这里），不入库
+dist/
+dist/data/
 
-# 生成的数据文件（不进仓库，见 data/README.md�?data/*.tsv
+# 逆向分析抓下来的第三方快照：留在本地备查，不进仓库
+evidence/
+
+# 生成的数据文件（见 data/README.md）
+data/*.tsv
 data/*.bin
 data/*.dat
 data/eng_words.txt
-dist/data/
 
-# 运行期文�?*.log
+# 运行期文件
+*.log
 *.old.*
 tray.log
+# 掉换被占用 DLL 时留下的时间戳副本
+*.HHMMSS
 
-# 编辑�?/ 系统
+# 编辑器 / 系统
 .vs/
 .vscode/
 Thumbs.db
 desktop.ini
-
-dist/*.dll.*
-dist/*.exe.*
