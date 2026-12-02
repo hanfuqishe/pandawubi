@@ -144,6 +144,8 @@ private:
     const char*  binBlob_ = nullptr;
     size_t       binCount_ = 0;
     void UnmapBinary();
+    // 载入前清空上一次的内存态（映射由 UnmapBinary 负责）
+    void ResetState();
     // 二进制模式下按码定位区间：返回 [lo, hi)
     bool BinRange(std::string_view prefix, size_t& lo, size_t& hi) const;
     // 二进制模式下用户词不在映射区，需要单独并入候选

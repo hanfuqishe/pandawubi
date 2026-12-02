@@ -1,4 +1,4 @@
-﻿#include "wubi_composer.h"
+#include "wubi_composer.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -117,7 +117,10 @@ Composer::Outcome Composer::Promote(int digit1to9) {
     const std::string word = cands_[idx].word;
     int64_t top = 0;
     for (const auto& c : all_) if (c.weight > top) top = c.weight;
-    // 写成用户词并给到比现有最高权重还高的值 -> 下一次查询它就在首位
+    // 写成用户词并给到比现有最高权重还高的值 -> 下一次查询它就在首位。
+    // 但要留余量：weight 一旦达到 kPinnedWeight 就被当成「人工锁定」（IsPinned），
+    // 以后学习排序不会再动它。top 本身是天花板时 +1 会越过这条线。
+    if (top > kPinnedWeight - 2) top = kPinnedWeight - 2;
     dict_->AddUserWord(code_, word, top + 1);
 
     Refresh();

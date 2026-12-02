@@ -128,8 +128,24 @@ void Dictionary::InsertSortedIndex(uint32_t idx) const {
     sorted_.insert(std::lower_bound(sorted_.begin(), sorted_.end(), idx, cmp), idx);
 }
 
+// 载入前清空内存态：否则同一进程里调两次 Load 会把词库翻倍（entries_/buckets_ 都是追加），
+// 「改设置后重载词库」这条路也就永远走不通。
+void Dictionary::ResetState() {
+    entries_.clear();
+    buckets_.clear();
+    sorted_.clear();
+    sortedDirty_ = true;
+    charCodes_.clear();
+    charCodesBuilt_ = false;
+    level1_.clear();
+    level1Built_ = false;
+    userIndex_.clear();
+    stats_ = Stats{};
+}
+
 long long Dictionary::Load(const std::wstring& path) {
     std::lock_guard<std::recursive_mutex> g(mu_);
+    ResetState();
     std::ifstream in(path, std::ios::binary);
     if (!in) return -1;
 
@@ -458,6 +474,7 @@ Dictionary::~Dictionary() { UnmapBinary(); }
 long long Dictionary::LoadBinary(const std::wstring& path) {
     std::lock_guard<std::recursive_mutex> g(mu_);
     UnmapBinary();
+    ResetState();
     // 共享方式带上 WRITE|DELETE：只要还有宿主进程映射着这个文件，
     // 安装器/`wubi-cli pack` 覆盖或删除它就会被共享冲突拒绝（升级时被迫关掉所有应用）。
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
@@ -537,7 +554,9 @@ bool Dictionary::SaveBinary(const std::wstring& path) {
         r.wordLen = (uint16_t)std::min<size_t>(65535, e.word.size());
         r.weight  = e.weight;
         r.wordOff = (uint32_t)blob.size();
-        blob.append(e.word);
+        // 只写 wordLen 声称的那一段：以前 wordLen 截到 65535 但布隆里写全量，
+        // 读的时候按 wordLen 取，多出来的字节就成了下一个记录前的垃圾。
+        blob.append(e.word.data(), r.wordLen);
     }
     BinaryHeader hd = {};
     memcpy(hd.magic, "WBD2", 4);
