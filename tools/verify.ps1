@@ -1,21 +1,25 @@
 ﻿# 一键验证：构建 + 引擎 + 数据 + TSF 自检
 # 退出码: 0 全通过；非 0 表示有检查失败
-Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+$drawOk = $false
+try { Add-Type -AssemblyName System.Drawing.Common -ErrorAction Stop; $drawOk = $true } catch { }
+if (-not $drawOk) { try { $null = [System.Drawing.Icon]; $drawOk = $true } catch { } }
 $ErrorActionPreference = 'Continue'
 $ws = Split-Path $PSScriptRoot -Parent
 $cli = Join-Path $ws 'build\panda-cli.exe'
 $dictTsv = Join-Path $ws 'data\qqwubi86.dict.tsv'
 $dict = Join-Path $ws 'data\qqwubi86.bin'
-$selftest = Join-Path $ws 'dist\tsf-selftest.exe'
-$dll = Join-Path $ws 'dist\panda_tsf.dll'
+$selftest = Join-Path $ws 'build\tsf-selftest.exe'
+$dll = Join-Path $ws 'build\panda_tsf.dll'
 $fail = 0
 function Check($name, $ok, $detail) {
     if ($ok) { "  PASS  $name  $detail" } else { "  FAIL  $name  $detail"; $script:fail++ }
 }
 
 "— 构建 —"
-& cmd /c "$ws\build.bat" *> $null
-Check 'build' ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE"
+$buildLog = & cmd /c "$ws\build.bat" 2>&1 | Out-String
+$buildRc = $LASTEXITCODE
+Check 'build' ($buildRc -eq 0) "exit=$buildRc"
+if ($buildRc -ne 0) { ($buildLog -split "`r?`n" | Select-Object -Last 25) | ForEach-Object { "        $_" } }
 
 Push-Location $ws
 "— 词库格式：二进制 mmap vs TSV —"
@@ -74,11 +78,15 @@ $icoWant = Get-Content (Join-Path $ws 'build\panda-ico.sha256') -ErrorAction Sil
 $icoHash = (Get-FileHash $icoPath -Algorithm SHA256).Hash
 Check 'panda.ico 大小正常' ($icoLen -gt 20000) ("当前 " + $icoLen + " 字节")
 Check 'panda.ico 未被篡改' ($icoWant -and ($icoHash -eq $icoWant.Trim())) 'SHA256 与期望一致'
-$icoOk = $true
-foreach ($sz in 16, 32, 48) {
-    try { $ic = New-Object System.Drawing.Icon($icoPath, $sz, $sz); $ic.Dispose() } catch { $icoOk = $false }
+if (-not $drawOk) {
+    "  SKIP  panda.ico 可加载  （当前 PowerShell 无 System.Drawing，改用安装后的实际显示验证）"
+} else {
+    $icoOk = $true
+    foreach ($sz in 16, 32, 48) {
+        try { $ic = New-Object System.Drawing.Icon($icoPath, $sz, $sz); $ic.Dispose() } catch { $icoOk = $false }
+    }
+    Check 'panda.ico 可加载' $icoOk '各尺寸都能被 GDI+ 读取'
 }
-Check 'panda.ico 可加载' $icoOk '各尺寸都能被 GDI+ 读取'
 "— 候选框外观（字号/背景色/凹陷）—"
 $styleIni = Join-Path $ws 'build\styletest.ini'
 $out = & $cli $dict show $styleIni 2>&1 | Out-String
@@ -343,9 +351,9 @@ if (Test-Path $qqIni) {
 }
 
 "— 双架构产物 —"
-$phraseExe = Join-Path $ws 'dist\panda-phrase.exe'
+$phraseExe = Join-Path $ws 'build\panda-phrase.exe'
 Check 'panda-phrase.exe 存在' (Test-Path $phraseExe) $(if (Test-Path $phraseExe) { "$((Get-Item $phraseExe).Length) bytes" } else { 'missing（自定义短语窗口用）' })
-$x86dll = Join-Path $ws 'dist\panda_tsf32.dll'
+$x86dll = Join-Path $ws 'build\x86\panda_tsf32.dll'
 Check 'x86 DLL 存在' (Test-Path $x86dll) $(if (Test-Path $x86dll) { "$((Get-Item $x86dll).Length) bytes" } else { 'missing' })
 if (Test-Path $x86dll) {
     $b = [IO.File]::ReadAllBytes($x86dll)
@@ -355,6 +363,11 @@ if (Test-Path $x86dll) {
 }
 
 "— TSF 组件 —"
+# 自检加载的是 build\panda_tsf.dll，它的数据目录按「DLL 同目录\data」回退，
+# 所以这里要有 build\data 指向仓库 data\（junction，不需要管理员）。
+# 以前这条检查读的是 dist\panda_tsf.dll，而 dist\data 恰好存在，所以看不出问题。
+$bdata = Join-Path $ws 'build\data'
+if (-not (Test-Path $bdata)) { & cmd /c mklink /J "$bdata" "$ws\data" | Out-Null }
 $out = & $selftest $dll 2>&1 | Out-String
 Check 'LoadLibrary' ($out -match 'LoadLibrary OK') ''
 Check 'CoCreateInstance' ($out -match 'CoCreateInstance -> hr=0x00000000') ''
@@ -375,7 +388,7 @@ if ($out -match 'registered machine-wide') {
 # 回归：TSF 每个线程各建一个文本服务实例，旧实现每实例各建一条悬浮栏，切走应用又收不掉，
 # 桌面上会攒出 8~10 条「中 简 ，。 ⚙」。这里断言进程内始终只有 1 条、全释放后归零。
 $barTest = Join-Path $ws 'build\bar-singleton-test.exe'
-if (-not (Test-Path $barTest)) { $barTest = Join-Path $ws 'dist\bar-singleton-test.exe' }
+if (-not (Test-Path $barTest)) { $barTest = Join-Path $ws 'build\bar-singleton-test.exe' }
 if (Test-Path $barTest) {
     $barOut = & $barTest $dll 2>&1 | Out-String
     Check '状态栏单实例' ($barOut -match '两个实例仍只 1 条') ''

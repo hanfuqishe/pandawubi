@@ -372,7 +372,8 @@ powershell -ExecutionPolicy Bypass -File .\tools\build-setup.ps1 -SkipBuild # �
 - 语言界面暂时是英文向导 + 中文文案（机器上没有官方的 ChineseSimplified.isl，也没网下载；
   想要全中文界面就把 `ChineseSimplified.isl` 放到 `installer\` 并在 `[Languages]` 里加一行）。
 
-> 旧的单文件 `src\ui\panda-setup.cpp`（自己写的资源内嵌安装器）保留作后备，不再走构建脚本。
+> 旧的单文件 `src\ui\panda-setup.cpp`（自己写的资源内嵌安装器）**已删除**：它编译不过，也从没被任何构建脚本引用，
+> 现在的安装包全部由 Inno Setup 6 编译 `installer\panda.iss` 生成。
 ## 快捷键切换后悬浮栏要同步
 
 `Ctrl+J`（简/繁，默认热键）、`Ctrl+Shift+P`（标点）以前只改内部状态并落盘，**没有刷新悬浮栏**，

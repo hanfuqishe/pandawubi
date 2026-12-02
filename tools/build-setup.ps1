@@ -1,7 +1,7 @@
-﻿# build-setup.ps1 —— 打包安装程序 dist\PandaWubi-Setup-<版本>.exe
+# build-setup.ps1 —— 打包安装程序 dist\PandaWubi-Setup-<版本>.exe
 #
-# 做法：把要安装的文件全部编成 RCDATA 资源塞进 src\ui\panda-setup.cpp 编出来的 exe 里，
-# 于是得到一个真正"单文件"的安装包（不需要 Inno/NSIS，机器上只要 VS 编译器）。
+# 做法：用 Inno Setup 6 的 ISCC 编译 installer\panda.iss——先把 build\ 与 data\ 的产物拷进 dist\，
+# 再由 ISCC 打成单文件安装包（本机需装 Inno Setup 6）。
 #
 # 用法: powershell -ExecutionPolicy Bypass -File .\tools\build-setup.ps1 [-SkipBuild]
 param([switch]$SkipBuild)
@@ -94,7 +94,7 @@ $readme = @"
   程序：%ProgramFiles%\PandaWubi（data 子目录放词库）
   配置与用户词：%APPDATA%\PandaWubi（config.ini、user.tsv）
 
-卸载：控制面板「应用」里找「熊猫五笔」，或运行安装目录下的 panda-setup.exe /uninstall
+卸载：控制面板「应用」里找「熊猫五笔」，或运行安装目录下的 unins000.exe
 "@
 Set-Content -Path (Join-Path $stage 'readme.txt') -Value $readme -Encoding UTF8
 
