@@ -401,6 +401,14 @@ LRESULT CALLBACK StatusBar::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (self) self->Reconcile();
         return 0;
     }
+    case WM_CLOSE:
+        // 以前没有这个分支：CloseStrayBarsInProcess 发 WM_CLOSE，DefWindowProc 直接
+        // DestroyWindow，USERDATA 和 500ms 自检定时器都留在原地，hwnd_ 也成了悬空指针。
+        KillTimer(hwnd, kBarTimer);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        if (self) { self->hwnd_ = nullptr; self->want_ = false; }
+        DestroyWindow(hwnd);
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);

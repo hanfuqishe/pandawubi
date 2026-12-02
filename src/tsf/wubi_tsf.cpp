@@ -205,16 +205,18 @@ static void LogLine(const wchar_t* fmt, ...) {
 
     wcscpy_s(g_logPath, path);      // 供 attach 行打印（路径长度 < MAX_PATH）
 
-    // 句柄常驻 + FILE_FLAG_WRITE_THROUGH：以前每次调用都是
+    // 句柄常驻 + 普通缓冲写：以前每次调用都是
     // CreateFile + GetFileSizeEx + WriteFile + CloseHandle 四条系统调用，
     // 而每敲一个键热路径上有 3~6 条日志 → 每键十几次往返。
-    // 现在一次 WriteFile 就落盘（WriteThrough 保证崩溃后日志还在）。
+    // 曾经加 FILE_FLAG_WRITE_THROUGH 想「崩溃也留痕」，实测每行 67.3µs（普通写 2.3µs，29 倍），
+    // 每键 0.3~0.4ms 全花在刷盘上。去掉后 WriteFile 返回时数据已在系统缓存里：
+    // 进程被强杀/崩溃日志完好（这正是诊断要的场景），只有断电/蓝屏才可能丢尾部。
     static HANDLE hLog = INVALID_HANDLE_VALUE;
     static long long logSize = 0;
     if (hLog == INVALID_HANDLE_VALUE) {
         hLog = CreateFileW(path, FILE_APPEND_DATA,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hLog == INVALID_HANDLE_VALUE) return;
         LARGE_INTEGER sz = {};
         GetFileSizeEx(hLog, &sz);
@@ -228,7 +230,7 @@ static void LogLine(const wchar_t* fmt, ...) {
         MoveFileExW(path, bak.c_str(), MOVEFILE_REPLACE_EXISTING);
         hLog = CreateFileW(path, FILE_APPEND_DATA,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hLog == INVALID_HANDLE_VALUE) return;
         logSize = 0;
     }
@@ -358,7 +360,6 @@ public:
     void SetOnClick(std::function<void(int)> fn) { onClick_ = std::move(fn); }
     // 右键菜单（合并后状态栏的菜单挂到这里）
     void SetOnMenu(std::function<void(POINT)> fn) { onMenu_ = std::move(fn); }
-    void SetOnFollow(std::function<void()> fn) { onFollow_ = std::move(fn); }
     void ClearHitArea() { layout_ = wubi::CandLayout(); }   // 状态条：没有任何可点的候选格
     // 自绘菜单（不用系统 TrackPopupMenu：那玩意要抢前台，会把宿主的焦点/光标弄丢）
     void ShowMenuAt(const std::vector<std::wstring>& items, const std::vector<char>& checked,
@@ -366,12 +367,6 @@ public:
     bool MenuOpen() const { return menuMode_; }
     bool Briefing() const { return briefOn_; }   // 正在闪示一条提示（这期间别被状态条顶掉）
     // 英文直通时不经过输入法，收不到按键 -> 用定时器轮询光标位置，让状态窗跟着走
-    void SetFollowTimer(bool on) {
-        Ensure();
-        if (!hwnd_) return;
-        if (on) { if (!followOn_) { SetTimer(hwnd_, kFollowTimerId, 250, nullptr); followOn_ = true; } }
-        else    { if (followOn_) { KillTimer(hwnd_, kFollowTimerId); followOn_ = false; } }
-    }
     // Shift 采样：微信这类宿主不给输入法任何 Shift 事件，只能定时读键盘状态
     void SetOnShiftTick(std::function<void()> fn) { onShiftTick_ = std::move(fn); }
     void SetShiftSampler(bool on) {
@@ -388,15 +383,6 @@ public:
         if (shiftSampleOn_ && hwnd_) SetTimer(hwnd_, kShiftTimerId, shiftInterval_, nullptr);
     }
     HWND Hwnd() { Ensure(); return hwnd_; }
-    // 状态模式：空闲时就显示在光标附近，只放"中/英·简/繁"这类基本信息
-    // 状态条内容：熊猫图标 + 中/英 + 简/繁 + 设置齿轮（和原来的悬浮栏一致）
-    void SetStatusInfo(bool english, bool trad, const std::wstring& iconPath);
-    void SetOnStatusClick(std::function<void(int)> fn) { onStatusClick_ = std::move(fn); }
-    void SetStatusMode(bool on) {
-        if (statusMode_ == on) return;
-        statusMode_ = on;
-    }
-    bool StatusMode() const { return statusMode_; }
     void SetLetterLabels(bool on) { if (letterLabels_ != on) { letterLabels_ = on; RecalcAndResize(); } }
     // 纯文本徽标：不显示序号（用于中/英状态提示，避免被当成候选词）
     void SetPlain(bool on) { if (plain_ != on) { plain_ = on; RecalcAndResize(); } }
@@ -455,8 +441,6 @@ public:
     // rect 为屏幕坐标（光标插入点）
     void ShowAt(const RECT& caret);
     void Hide();
-    void HideKeepFollow();   // 藏窗口但保留跟光标轮询（宿主暂时取不到光标时用）
-    void StopFollow() { if (hwnd_ && followOn_) { KillTimer(hwnd_, kFollowTimerId); followOn_ = false; } }
 
 private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -464,7 +448,6 @@ private:
     void Destroy();
     void RecalcAndResize();
     void Paint(HDC dc);
-    void PaintStatus(HDC dc);
     void PaintMenu(HDC dc);
     void PaintPinnedStar(HDC dc, int x, const RECT& row, UINT dpi);
     UINT Dpi() const;
@@ -499,9 +482,6 @@ private:
     static const UINT kShiftTimerId = 0xB3;  // Shift 状态采样（轮询，见 SetShiftSampler）
     std::function<void(int)> onClick_;
     std::function<void(POINT)> onMenu_;
-    std::function<void(int)> onStatusClick_;
-    std::function<void()> onFollow_;
-    bool followOn_ = false;
     std::function<void()> onShiftTick_;
     bool shiftSampleOn_ = false;
     UINT shiftInterval_  = 20;
@@ -511,14 +491,11 @@ private:
     std::vector<RECT> menuZones_;
     int menuHover_ = -1;
     std::function<void(int)> onMenuPick_;
-    static const UINT kFollowTimerId = 0xB2;   // 跟光标轮询
-    bool statusMode_ = false;
     bool briefOn_ = false;        // 正在"闪示一条提示"（kBriefTimerId 活着）：这期间状态条让位
     bool stEnglish_ = false;      // 状态条：当前中/英
     bool stTrad_ = false;         // 状态条：当前简/繁
     HICON statusIcon_ = nullptr;  // 状态条左侧的产品图标
     std::wstring statusIconPath_;
-    std::vector<RECT> statusZones_;   // 0=图标 1=中/英 2=简/繁 3=齿轮
     int  width_ = 0, height_ = 0;
 };
 
@@ -576,7 +553,7 @@ void CCandidateWindow::Destroy() {
 void CCandidateWindow::RecalcAndResize() {
     Ensure();
     // 允许"只有顶部小框、没有候选行"的状态：英文模式没匹配到单词时也要显示输入内容
-    if (!hwnd_ || (items_.empty() && code_.empty() && !statusMode_)) {
+    if (!hwnd_ || (items_.empty() && code_.empty())) {
         layout_ = wubi::CandLayout();
         width_ = height_ = 0;
         return;
@@ -600,28 +577,6 @@ void CCandidateWindow::RecalcAndResize() {
         return;
     }
     // 状态条（空闲时的小窗）：图标 + 中/英 + 简/繁 + 齿轮
-    if (statusMode_) {
-        const UINT dpiS = Dpi();
-        padX_ = MulDiv(6, (int)dpiS, 96);
-        padY_ = MulDiv(3, (int)dpiS, 96);
-        HDC dcS = GetDC(hwnd_);
-        HGDIOBJ oldS = SelectObject(dcS, font_);
-        SIZE sCn = {0,0}, sTr = {0,0}, sGear = {0,0};
-        GetTextExtentPoint32W(dcS, L"\u4e2d", 1, &sCn);
-        GetTextExtentPoint32W(dcS, L"\u7b80", 1, &sTr);
-        GetTextExtentPoint32W(dcS, L"\u2699", 1, &sGear);
-        SelectObject(dcS, oldS);
-        ReleaseDC(hwnd_, dcS);
-        const int iconSz = MulDiv(16, (int)dpiS, 96);
-        const int gap = padX_ / 2;
-        width_ = padX_ * 2 + iconSz + padX_ + sCn.cx + padX_ + sTr.cx + padX_ + sGear.cx;
-        height_ = ((sCn.cy > iconSz) ? sCn.cy : iconSz) + padY_ * 2;
-        (void)gap;
-        layout_ = wubi::CandLayout();
-        layout_.width = width_;
-        layout_.height = height_;
-        return;
-    }
 
     const UINT dpi = Dpi();
     padX_ = MulDiv(7, (int)dpi, 96);
@@ -703,45 +658,6 @@ void CCandidateWindow::RecalcAndResize() {
 }
 // 人工锁定的小星号：淡蓝色、比正文小一号，画在词尾
 // 状态条：图标 + 中/英 + 简/繁 + 齿轮（原悬浮栏的外观，搬到这个窗口里）
-void CCandidateWindow::PaintStatus(HDC dc) {
-    RECT rc;
-    GetClientRect(hwnd_, &rc);
-    const UINT dpi = Dpi();
-    HBRUSH bg = CreateSolidBrush(bgCol_);
-    FillRect(dc, &rc, bg);
-    DeleteObject(bg);
-    HBRUSH bd = CreateSolidBrush(borderCol_);
-    FrameRect(dc, &rc, bd);
-    DeleteObject(bd);
-
-    statusZones_.clear();
-    const int padX = MulDiv(6, (int)dpi, 96);
-    const int iconSz = MulDiv(16, (int)dpi, 96);
-    int x = padX;
-    int y = (rc.bottom - iconSz) / 2;
-
-    // 图标区
-    RECT zIcon = { x - MulDiv(2,(int)dpi,96), 0, x + iconSz + MulDiv(2,(int)dpi,96), rc.bottom };
-    if (statusIcon_) DrawIconEx(dc, x, y, statusIcon_, iconSz, iconSz, 0, nullptr, DI_NORMAL);
-    statusZones_.push_back(zIcon);
-    x += iconSz + padX;
-
-    SetBkMode(dc, TRANSPARENT);
-    HGDIOBJ oldFont = SelectObject(dc, font_);
-    const wchar_t* texts[3] = { stEnglish_ ? L"\u82f1" : L"\u4e2d", stTrad_ ? L"\u7e41" : L"\u7b80", L"\u2699" };
-    const bool act[3] = { stEnglish_, stTrad_, false };
-    for (int i = 0; i < 3; ++i) {
-        SIZE sz = { 0, 0 };
-        GetTextExtentPoint32W(dc, texts[i], 1, &sz);
-        RECT z = { x - padX / 2, 0, x + sz.cx + padX / 2, rc.bottom };
-        RECT tr = { x, 0, x + sz.cx, rc.bottom };
-        SetTextColor(dc, act[i] ? RGB(200, 70, 40) : textCol_);
-        DrawTextW(dc, texts[i], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        statusZones_.push_back(z);
-        x += sz.cx + padX;
-    }
-    SelectObject(dc, oldFont);
-}
 
 void CCandidateWindow::ShowMenuAt(const std::vector<std::wstring>& items, const std::vector<char>& checked,
                                   const RECT& anchorRect, std::function<void(int)> pick) {
@@ -779,24 +695,6 @@ void CCandidateWindow::PaintMenu(HDC dc) {
     SelectObject(dc, oldFont);
 }
 
-void CCandidateWindow::SetStatusInfo(bool english, bool trad, const std::wstring& iconPath) {
-    const bool changed = (stEnglish_ != english) || (stTrad_ != trad) || (statusIconPath_ != iconPath);
-    stEnglish_ = english;
-    stTrad_ = trad;
-    if (statusIconPath_ != iconPath) {
-        statusIconPath_ = iconPath;
-        if (statusIcon_) { DestroyIcon(statusIcon_); statusIcon_ = nullptr; }
-        if (!iconPath.empty()) {
-            statusIcon_ = (HICON)LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON,
-                                           MulDiv(16, (int)Dpi(), 96), MulDiv(16, (int)Dpi(), 96),
-                                           LR_LOADFROMFILE | LR_DEFAULTCOLOR);
-        }
-    }
-    if (changed) {
-        RecalcAndResize();
-        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
-    }
-}
 
 void CCandidateWindow::PaintPinnedStar(HDC dc, int x, const RECT& row, UINT dpi) {
     if (!starFont_) return;
@@ -810,7 +708,6 @@ void CCandidateWindow::PaintPinnedStar(HDC dc, int x, const RECT& row, UINT dpi)
 
 void CCandidateWindow::Paint(HDC dc) {
     if (menuMode_)   { PaintMenu(dc);   return; }
-    if (statusMode_) { PaintStatus(dc); return; }
     RECT rc;
     GetClientRect(hwnd_, &rc);
     const int W = rc.right, H = rc.bottom;
@@ -1015,10 +912,6 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             if (self) { self->briefOn_ = false; self->Hide(); }
             return 0;
         }
-        if (wp == CCandidateWindow::kFollowTimerId) {
-            if (self && self->onFollow_) { auto fn = self->onFollow_; fn(); }
-            return 0;
-        }
         if (wp == CCandidateWindow::kShiftTimerId) {
             if (self && self->onShiftTick_) { auto fn = self->onShiftTick_; fn(); }
             return 0;
@@ -1068,19 +961,6 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 if (pick >= 0 && fn) fn(pick);
                 return 0;
             }
-            if (self->statusMode_ || (self->plain_ && self->items_.size() <= 1)) {
-                POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-                for (size_t i = 0; i < self->statusZones_.size(); ++i) {
-                    const RECT& z = self->statusZones_[i];
-                    if (pt.x >= z.left && pt.x < z.right && pt.y >= z.top && pt.y < z.bottom) {
-                        LogLine(L"status click: zone=%d (zones=%zu)", (int)i, self->statusZones_.size());
-                        auto fn = self->onStatusClick_;   // 拷贝：回调里可能重入改状态
-                        if (fn) fn((int)i);
-                        break;
-                    }
-                }
-                return 0;
-            }
             POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             int idx = self->layout_.HitTest(pt.x, pt.y);
             if (idx >= 0 && self->onClick_) {
@@ -1124,9 +1004,9 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
 
 void CCandidateWindow::ShowAt(const RECT& caret) {
     LogLine(L"cand show: items=%zu code=%zu status=%d menu=%d plain=%d %dx%d",
-            items_.size(), code_.size(), (int)statusMode_, (int)menuMode_, (int)plain_, width_, height_);
+            items_.size(), code_.size(), (int)menuMode_, (int)plain_, width_, height_);
     Ensure();
-    if (!hwnd_ || (items_.empty() && code_.empty() && !statusMode_ && !menuMode_)) { Hide(); return; }
+    if (!hwnd_ || (items_.empty() && code_.empty() && !menuMode_)) { Hide(); return; }
     if (width_ <= 0 || height_ <= 0) RecalcAndResize();
 
     int x = caret.left;
@@ -1160,14 +1040,11 @@ void CCandidateWindow::ShowAt(const RECT& caret) {
 }
 
 void CCandidateWindow::Hide() {
-    // 不再顺手停掉跟随表：隐藏只是"这一拍不画"，表停掉之后就没有人负责把窗口放回来了
-    //（用户反馈的"鼠标点一下状态框就没了"就是表被 Hide 停掉）。停表只在失焦/卸载时做。
+    // 隐藏只是"这一拍不画"，不碰状态、不停定时器：真正让窗口消失的是宿主失焦/卸载。
     if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
 }
 
 // 只藏窗口、保留跟光标轮询：宿主暂时给不出光标时，下一拍还能自己回来
-void CCandidateWindow::HideKeepFollow() { if (hwnd_) ShowWindow(hwnd_, SW_HIDE); }
-
 // ---------------------------------------------------------------- 编辑会话封装
 class CEditSession : public ITfEditSession {
 public:
@@ -1399,7 +1276,6 @@ private:
     HRESULT CommitText(ITfContext* pic, const std::wstring& text,
                        const std::string& learnCode = std::string(), bool resetComposer = true);
     void    EnsureComposer();
-    void    SyncCodeFromComposer();
     HRESULT CommitString(ITfContext* pic, const std::wstring& text);
     void    LoadDataOnce();
     HRESULT CancelComposition(ITfContext* pic);
@@ -1421,7 +1297,6 @@ private:
     ITfComposition*        m_comp = nullptr;
     ITfContextComposition* m_compHost = nullptr;
     ITfContext*            m_context = nullptr;
-    std::wstring    m_code;
     wubi::Composer  m_composer;        // 组码/候选状态机（唯一实现）
     bool            m_composerReady = false;
     int             m_commitCount = 0;
@@ -1489,7 +1364,6 @@ private:
     bool m_keepCodeOnTerminate = false;
     bool m_shiftDown = false;
     bool m_shiftUsed = false;
-    bool m_menuOpen = false;   // 右键菜单正开着（期间不要因为丢焦点把状态窗收起）
     DWORD m_statusClickTick = 0;   // 最近一次点/右键状态窗的时刻（点完别被"丢焦点"顺手收起）
     std::wstring m_iconPath;   // 当前主题图标路径（合并窗状态条左侧那个）
     int  m_shiftSide = 1;      // 1 = 左 Shift，2 = 右 Shift（按下时记录，仅用于日志）
@@ -1620,7 +1494,6 @@ void CTextService::ShowStatusMenu(POINT pt) {
     items.push_back(PANDA_WUBI_VERSION_FULL);                      checked.push_back(0);
 
     RECT anchor = m_lastCaret;
-    m_candWnd.SetStatusMode(false);
     m_candWnd.SetPlain(false);
     m_statusClickTick = GetTickCount();
     m_candWnd.ShowMenuAt(items, checked, anchor, [this](int idx) {
@@ -1720,9 +1593,8 @@ STDMETHODIMP CTextService::OnKillThreadFocus() {
         owned = (g_barOwner == this);
         if (owned) SharedBar().HideNow();
         // 菜单打开、或刚点过状态窗（1.2s 内）都不收：点自己家的窗口会让宿主短暂丢焦点
-        if (!m_menuOpen && (GetTickCount() - m_statusClickTick > 1200)) {
+        if (GetTickCount() - m_statusClickTick > 1200) {
             m_candWnd.Hide();
-            m_candWnd.StopFollow();   // 线程失焦才真正停表（回到前台会由 ShowIdleStatus 重开）
         }
     }
     LogLine(L"OnKillThreadFocus: tid=%u owned=%d", m_tid, (int)owned);
@@ -1885,7 +1757,6 @@ STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD)
 
 STDMETHODIMP CTextService::Deactivate() {
     m_candWnd.SetShiftSampler(false);   // 停掉 Shift 轮询（窗口可能已被销毁，函数里自己判）
-    m_candWnd.StopFollow();             // 停掉状态条跟随（窗口留着，只停表）
     // 归还这条栏：最后一个实例走人时才真正销毁窗口
     int usersLeft = 0;
     {
@@ -2007,7 +1878,6 @@ STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr* pimdFocus, ITfDocumentMgr*
 void CTextService::Reset() {
     LogLine(L"Reset: comp=%p code=%hs", (void*)m_comp, m_composer.Code().c_str());
     m_keepCodeOnTerminate = false;
-    m_code.clear();
     m_composer.Reset();
     m_candWnd.Hide();
     // 焦点丢失时把自定义词组模式收干净，避免下次输入还停在"等回车保存"的状态
@@ -2050,7 +1920,6 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition*
         LogLine(L"OnCompositionTerminated: keep code=%hs after auto-commit", m_composer.Code().c_str());
         return S_OK;
     }
-    m_code.clear();
     m_composer.Reset();
     m_candWnd.Hide();
     return S_OK;
@@ -2324,7 +2193,6 @@ HRESULT CTextService::CommitText(ITfContext* pic, const std::wstring& textIn,
     if (SUCCEEDED(hr)) RememberCommitted(w);             // 供"自定义词组"用 ← 回取
     if (SUCCEEDED(hr)) NoteCommittedForLearning(w);        // 连续单字 -> 会话级自动学词
     if (resetComposer) m_composer.Reset();
-    m_code.clear();
     m_candWnd.Hide();
     if (m_comp) { m_comp->Release(); m_comp = nullptr; }
     ShowIdleStatus(nullptr);   // 上屏完回到"只显示状态"的小窗
@@ -2526,10 +2394,6 @@ void RequestSettingsReload() {
     if (g_barOwner) g_barOwner->ReloadSettingsNow();   // 本进程当前活跃的实例立刻生效
 }
 
-void CTextService::SyncCodeFromComposer() {
-    m_code.clear();
-    for (char c : m_composer.Code()) m_code.push_back((wchar_t)c);
-}
 HRESULT CTextService::CancelComposition(ITfContext* pic) {
     LogLine(L"CancelComposition: comp=%p", (void*)m_comp);
     if (!m_comp) return S_OK;
@@ -2543,7 +2407,6 @@ HRESULT CTextService::CancelComposition(ITfContext* pic) {
         }
         return self->m_comp->EndComposition(ec);
     });
-    m_code.clear();
     m_composer.Reset();
     m_candWnd.Hide();
     if (m_comp) { m_comp->Release(); m_comp = nullptr; }
@@ -2768,7 +2631,6 @@ void CTextService::ExitRaw(ITfContext* pic, bool commit) {
 }
 
 void CTextService::ShowCandidateList(const std::vector<std::wstring>& display) {
-    m_candWnd.SetStatusMode(false);   // 任何提示/候选都退出状态条模式，否则会被画成空的状态条
     m_candWnd.SetPlain(false);
     // 位置兜底：拿不到插入点坐标时退到鼠标位置。
     // 否则提示窗会跑到屏幕左上角(0,2)，用户看着像"根本没弹出来"，
@@ -3004,10 +2866,8 @@ static double NowMs() {
 }
 
 void CTextService::EngUpdate(ITfContext* pic) {
-    m_candWnd.SetFollowTimer(false);   // 英文补全期间不要状态条轮询（否则会把候选挤掉）
     // 关键：英文补全不走 ShowCandidateList，必须自己退出"状态条模式"，
     // 否则窗口仍按状态条绘制（窄条、无候选）。
-    m_candWnd.SetStatusMode(false);
     m_candWnd.SetPlain(false);
     if (m_engTyped.empty()) { EngCancel(pic); return; }
     const double t0 = NowMs();
@@ -3675,7 +3535,6 @@ bool CTextService::PickSessionCandidate(ITfContext* pic, int displayIdx) {
 }
 
 void CTextService::RefreshCandidates(ITfContext* pic) {
-    m_candWnd.SetStatusMode(false);    // 组码时窗口归候选列表用
     (void)pic;
     m_letterLabels = false;
     const auto& cands = m_composer.Candidates();
@@ -3925,7 +3784,6 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
         m_comp && m_composer.Code().size() == 4) {
         auto o = m_composer.Promote((int)(vk - '0'));
         if (o.act == wubi::Composer::Act::Updated) {
-            SyncCodeFromComposer();
             UpdateCompositionText(pic);
             RefreshCandidates(pic);
             g_dict.Get().SaveUserWords(GetUserWordsPath());
@@ -4233,7 +4091,6 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
         auto handle = [&](wubi::Composer::Outcome o) {
             switch (o.act) {
             case wubi::Composer::Act::Updated:
-                SyncCodeFromComposer();
                 if (!m_comp) StartComposition(pic, std::wstring());   // 空码被丢弃后重新开组合串
                 else         UpdateCompositionText(pic);
                 RefreshCandidates(pic);
@@ -4250,7 +4107,6 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
                 LogLine(L"auto-commit %zu chars, continue with code=%hs", o.commit.size(), o.commitCode.c_str());
                 m_keepCodeOnTerminate = true;
                 CommitText(pic, o.commit, o.commitCode, /*resetComposer=*/false);
-                SyncCodeFromComposer();
                 RefreshCandidates(pic);      // 候选窗照常显示新码的候选（组合串等下一键再开）
                 *pfEaten = TRUE;
                 break;
@@ -4407,7 +4263,6 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
         auto o = m_composer.TypeCode((char)ch);
         LogLine(L"key %c -> code=%hs act=%d", (wchar_t)ch, m_composer.Code().c_str(), (int)o.act);
         if (o.act == wubi::Composer::Act::Updated) {
-            SyncCodeFromComposer();
             // 开始组码与首帧文本在同一个编辑会话内完成
             if (FAILED(StartComposition(pic, std::wstring()))) { m_composer.Reset(); return S_OK; }   // 组码不上屏
             RefreshCandidates(pic);

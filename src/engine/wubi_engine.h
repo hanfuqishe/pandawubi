@@ -29,8 +29,10 @@ struct Candidate {
 struct Entry {
     std::string code;    // 五笔码, 1..4 个 'a'..'y'
     std::string word;    // UTF-8 词条
-    int64_t     weight;  // 词频权重, 越大越靠前
-    bool        user;    // 是否用户词
+    // 必须有默认值：Load 遇到只有 3 列的 TSV 行时不会写 weight/user，
+    // 没有默认值就是未初始化内存（UB 会一路传进 BetterCand 的比较）。
+    int64_t     weight = 0;  // 词频权重, 越大越靠前
+    bool        user   = false;  // 是否用户词
 };
 
 // 二进制格式（按 code 排序，可 mmap 共享只读映射）
@@ -118,6 +120,10 @@ private:
     mutable bool level1Built_ = false;
     // inputLen = 当前输入的码长：1..3（简码）只出单字；4 码（全码）按 一级字/二级字/词/其余 排序
     bool BetterCand(const Candidate& a, const Candidate& b, size_t inputLen = 4) const;
+    // 预筛版比较：只用裸字段（码长/权重/词），不构造 Candidate。
+    // 前缀扫描时上万行里只有前 N 个能进候选，先用它挡掉落选者。
+    bool RawWins(size_t codeLen, int64_t weight, std::string_view word,
+                 const Candidate& t, size_t inputLen) const;
     // allowWords=false 时只出单字；Lookup 在"过滤后一个候选都没有"时会放开词再查一次
     std::vector<Candidate> LookupImpl(std::string_view input, size_t maxCandidates, bool allowWords) const;
     void EnsureLevel1() const;

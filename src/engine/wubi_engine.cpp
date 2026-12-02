@@ -290,7 +290,12 @@ std::vector<Candidate> Dictionary::Lookup(std::string_view input, size_t maxCand
     // 就放开词再查一次 —— 否则用户看着空列表，其实只剩词可选。
     if (input.size() < 4) {
         auto charsOnly = LookupImpl(input, maxCandidates, /*allowWords=*/false);
-        if (!charsOnly.empty()) return charsOnly;
+        // 只有"真的出了单字"才认定这条路径足够；否则放开词再查一遍。
+        // 这里不能用 !empty()：CollectUserCandidates 无论 allowWords 都会塞用户词，
+        // 只要有一个同前缀的学习词/自造词，系统词就永远不出（xky 那类回归的根）。
+        for (const auto& c : charsOnly) {
+            if (Utf8CharCount(c.word) == 1) return charsOnly;
+        }
         return LookupImpl(input, maxCandidates, /*allowWords=*/true);
     }
     return LookupImpl(input, maxCandidates, /*allowWords=*/true);
@@ -321,14 +326,32 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
 
         for (size_t i = lo; i < hi; ++i) {
             const BinaryRec& r = bin_[i];
-            Candidate c{ std::string(binBlob_ + r.wordOff, r.wordLen),
-                         std::string(r.code, r.codeLen), r.weight, (r.flags & 1) != 0 };
-            if (!allowWords && Utf8CharCount(c.word) >= 2) continue;   // 不足四码不出词
+            // 先按"字的个数"过滤，再构造 Candidate：1 码时按字母能扫到上万行，
+            // 每行都构造两个 std::string 只为把它丢掉，是 1 码查询 130µs 的主因。
+            // 单字判断按 UTF-8 首字节数即可（≤4 字节，不分配）。
+            if (!allowWords) {
+                const char* pCur = binBlob_ + r.wordOff;
+                const char* pEnd = pCur + r.wordLen;
+                int chars = 0;
+                for (; pCur < pEnd && chars < 2; ++pCur) {
+                    if ((*pCur & 0xC0) != 0x80) ++chars;
+                }
+                if (chars >= 2) continue;   // 不足四码不出词
+            }
             if (r.codeLen == input.size()) {
-                exact.push_back(std::move(c));          // 磁盘顺序已是权重降序
-            } else {
-                if (heap.size() < maxCandidates) heap.push(std::move(c));
-                else if (BetterCand(c, heap.top(), input.size())) { heap.pop(); heap.push(std::move(c)); }
+                exact.push_back(Candidate{ std::string(binBlob_ + r.wordOff, r.wordLen),
+                                           std::string(r.code, r.codeLen), r.weight, (r.flags & 1) != 0 });
+                continue;   // 磁盘顺序已是权重降序
+            }
+            // 前缀候选要先和堆顶比一次：落选的占绝大多数（1 码时上万行只留 9 个），
+            // 用裸字段比完再决定要不要构造 Candidate，省掉两次堆分配。
+            if (heap.size() < maxCandidates) {
+                heap.push(Candidate{ std::string(binBlob_ + r.wordOff, r.wordLen),
+                                     std::string(r.code, r.codeLen), r.weight, (r.flags & 1) != 0 });
+            } else if (RawWins(r.codeLen, r.weight, std::string_view(binBlob_ + r.wordOff, r.wordLen), heap.top(), input.size())) {
+                heap.pop();
+                heap.push(Candidate{ std::string(binBlob_ + r.wordOff, r.wordLen),
+                                     std::string(r.code, r.codeLen), r.weight, (r.flags & 1) != 0 });
             }
         }
         stats_.exactHits = exact.size();
@@ -390,9 +413,12 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
         if (e.code.compare(0, pfx.size(), pfx) != 0) break;
         ++scanned;
         if (!allowWords && Utf8CharCount(e.word) >= 2) continue;   // 不足四码不出词
-        Candidate c{ e.word, e.code, e.weight, e.user };
-        if (heap.size() < maxCandidates) heap.push(std::move(c));
-        else if (BetterCand(c, heap.top(), input.size())) { heap.pop(); heap.push(std::move(c)); }
+        // 同 bin 路径：先裸字段预筛，落选的不构造 Candidate
+        if (heap.size() < maxCandidates) heap.push(Candidate{ e.word, e.code, e.weight, e.user });
+        else if (e.user || RawWins(e.code.size(), e.weight, e.word, heap.top(), input.size())) {
+            heap.pop();
+            heap.push(Candidate{ e.word, e.code, e.weight, e.user });
+        }
     }
     stats_.exactHits = exact.size();
     stats_.prefixHits = scanned;
@@ -920,16 +946,16 @@ static int CandTier(const std::string& wordUtf8) {
     const size_t n = Utf8CharCount(wordUtf8);
     if (n >= 2) return 2;                        // 词
     if (n == 0) return 3;
-    static std::unordered_map<std::string, int> cache;   // 单字分级缓存（字数量有限）
-    const auto it = cache.find(wordUtf8);
-    if (it != cache.end()) return it->second;
-    int tier = 3;
     wchar_t wc[4] = { 0 };
-    if (MultiByteToWideChar(CP_UTF8, 0, wordUtf8.c_str(), (int)wordUtf8.size(), wc, 4) == 1) {
-        tier = Gb2312LevelOf(wc[0]);
-    }
-    cache.emplace(wordUtf8, tier);
-    return tier;
+    if (MultiByteToWideChar(CP_UTF8, 0, wordUtf8.c_str(), (int)wordUtf8.size(), wc, 4) != 1) return 3;
+    const unsigned u = (unsigned)wc[0];
+    if (u > 0xFFFF) return 3;
+    // 原来用 unordered_map<string,int> 缓存：排序比较器里每次比较都要哈希 + 分配临时串。
+    // 改成按码点直接查表：O(1)、不分配、写回的值是幂等的（多线程并发只是重复算同一个结果）。
+    static int8_t tbl[65536];                    // 0 = 未算过；1..4 = tier + 1
+    int8_t v = tbl[u];
+    if (v == 0) { v = (int8_t)(Gb2312LevelOf(wc[0]) + 1); tbl[u] = v; }
+    return (int)v - 1;
 }
 int Dictionary::TierOf(const std::string& wordUtf8) { return CandTier(wordUtf8); }
 bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t inputLen) const {
@@ -957,6 +983,18 @@ bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t input
     if (a.weight != b.weight) return a.weight > b.weight;
     if (a.code.size() != b.code.size()) return a.code.size() < b.code.size();
     return a.word < b.word;
+}
+
+// 预筛：与 BetterCand 同序，但只吃裸字段（零分配）。
+// 前缀扫描时上万行只有前 N 个能进候选，先用它比一次，落选者不构造 Candidate。
+bool Dictionary::RawWins(size_t codeLen, int64_t weight, std::string_view word,
+                         const Candidate& t, size_t inputLen) const {
+    if (t.user) return false;                            // 用户词永远最优先
+    if (sortMode_ == 0 && codeLen != t.code.size()) return codeLen < t.code.size();
+    if (sortMode_ == 0 && inputLen >= 4) return true;    // 四码要按汉字分级排，交给完整比较
+    if (weight != t.weight) return weight > t.weight;
+    if (codeLen != t.code.size()) return codeLen < t.code.size();
+    return word < std::string_view(t.word);
 }
 
 void Dictionary::CollectUserCandidates(std::string_view code, std::vector<Candidate>& out, bool allowWords) const {
