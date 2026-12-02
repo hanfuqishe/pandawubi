@@ -386,6 +386,11 @@ public:
     void SetLetterLabels(bool on) { if (letterLabels_ != on) { letterLabels_ = on; RecalcAndResize(); } }
     // 纯文本徽标：不显示序号（用于中/英状态提示，避免被当成候选词）
     void SetPlain(bool on) { if (plain_ != on) { plain_ = on; RecalcAndResize(); } }
+    // 批量更新：一次刷新要改 plain/字母序号/候选/锁定星标四项，
+    // 每个 setter 各自 RecalcAndResize 就是四遍 GetDC+GetTextMetrics+逐候选 GetTextExtent。
+    // BeginUpdate/EndUpdate 只在最后算一次版面（EndUpdate 一定会重算，因为尺寸可能变了）。
+    void BeginUpdate() { ++batch_; }
+    void EndUpdate() { if (batch_ > 0) { --batch_; if (batch_ == 0) RecalcAndResize(); } }
     // 主题「丹顶鹤」：候选窗最下方铺一条整幅风景（不抠图），右对齐 + 底对齐
     //   id = RCDATA 资源号；capDip = 条带最大高度（像素为宽时按比例算，超过就裁掉上半部分）
     void SetBottomBand(int id, int capDip) {
@@ -448,6 +453,11 @@ private:
     void Destroy();
     void RecalcAndResize();
     void Paint(HDC dc);
+    // 背景（底色 + 底部风景条 + 白纱 + 右下角装饰图）跟候选文字无关，
+    // 只要尺寸/主题/颜色没变就是同一张图 —— 合成一次缓存起来，之后每帧只贴一次。
+    bool EnsureBackdrop(int W, int H);
+    void ComposeBackdrop(HDC dc, int W, int H);
+    void DropBackdrop();
     void PaintMenu(HDC dc);
     void PaintPinnedStar(HDC dc, int x, const RECT& row, UINT dpi);
     UINT Dpi() const;
@@ -497,6 +507,18 @@ private:
     HICON statusIcon_ = nullptr;  // 状态条左侧的产品图标
     std::wstring statusIconPath_;
     int  width_ = 0, height_ = 0;
+    // ---- 绘制缓存 ----
+    int  batch_ = 0;                    // BeginUpdate/EndUpdate 期间 > 0
+    HDC     bgDc_    = nullptr;         // 缓存背景的内存 DC
+    HBITMAP bgBmp_   = nullptr;
+    HBITMAP bgOld_   = nullptr;
+    int     bgW_ = 0, bgH_ = 0;
+    int     bgKeyBand_ = -1, bgKeyArt_ = -1, bgKeyItems_ = -1, bgKeyDpi_ = 0;
+    COLORREF bgKeyCol_ = 0, bgKeyBorder_ = 0;
+    HDC     paintDc_ = nullptr;         // 双缓冲目标（窗口级，复用）
+    HBITMAP paintBmp_ = nullptr;
+    HBITMAP paintOld_ = nullptr;
+    int     paintW_ = 0, paintH_ = 0;
 };
 
 UINT CCandidateWindow::Dpi() const {
@@ -545,13 +567,159 @@ void CCandidateWindow::Ensure() {
 }
 
 void CCandidateWindow::Destroy() {
+    DropBackdrop();
+    if (paintDc_) {
+        if (paintOld_) SelectObject(paintDc_, paintOld_);
+        if (paintBmp_) DeleteObject(paintBmp_);
+        DeleteDC(paintDc_);
+        paintDc_ = nullptr; paintBmp_ = nullptr; paintOld_ = nullptr;
+        paintW_ = paintH_ = 0;
+    }
     if (font_) { DeleteObject(font_); font_ = nullptr; }
     if (starFont_) { DeleteObject(starFont_); starFont_ = nullptr; }
     if (hwnd_) { DestroyWindow(hwnd_); hwnd_ = nullptr; }
 }
 
+void CCandidateWindow::DropBackdrop() {
+    if (bgDc_) {
+        if (bgOld_) SelectObject(bgDc_, bgOld_);
+        if (bgBmp_) DeleteObject(bgBmp_);
+        DeleteDC(bgDc_);
+    }
+    bgDc_ = nullptr; bgBmp_ = nullptr; bgOld_ = nullptr;
+    bgW_ = bgH_ = 0;
+    bgKeyBand_ = bgKeyArt_ = bgKeyItems_ = -1;
+    bgKeyDpi_ = 0;
+}
+
+// 背景只在「尺寸 / 主题条带 / 装饰图 / 有无候选行 / 底色 / 边框色 / DPI」变化时重合成。
+// 这是每帧最贵的一段：PNG 解码 + HighQualityBicubic 重采样 + 两个渐变刷 + 整幅白纱。
+bool CCandidateWindow::EnsureBackdrop(int W, int H) {
+    const int itemsKey = items_.empty() ? 0 : 1;
+    const UINT dpi = Dpi();
+    if (bgDc_ && bgW_ == W && bgH_ == H && bgKeyBand_ == bandId_ && bgKeyArt_ == artId_ &&
+        bgKeyItems_ == itemsKey && bgKeyDpi_ == (int)dpi &&
+        bgKeyCol_ == bgCol_ && bgKeyBorder_ == borderCol_) {
+        return true;
+    }
+    DropBackdrop();
+    if (W <= 0 || H <= 0) return false;
+    HDC ref = GetDC(hwnd_);
+    if (!ref) return false;
+    bgDc_ = CreateCompatibleDC(ref);
+    bgBmp_ = bgDc_ ? CreateCompatibleBitmap(ref, W, H) : nullptr;
+    ReleaseDC(hwnd_, ref);
+    if (!bgDc_ || !bgBmp_) { DropBackdrop(); return false; }
+    bgOld_ = (HBITMAP)SelectObject(bgDc_, bgBmp_);
+    ComposeBackdrop(bgDc_, W, H);
+    bgW_ = W; bgH_ = H;
+    bgKeyBand_ = bandId_; bgKeyArt_ = artId_; bgKeyItems_ = itemsKey;
+    bgKeyDpi_ = (int)dpi; bgKeyCol_ = bgCol_; bgKeyBorder_ = borderCol_;
+    return true;
+}
+
+void CCandidateWindow::ComposeBackdrop(HDC dc, int W, int H) {
+    const UINT dpi = Dpi();
+
+    // ---- 主题底图：先算好几何，再决定"空出来那块"填什么颜色 ----
+    Gdiplus::Bitmap* band = nullptr;
+    Gdiplus::REAL bLeft = 0, bTop = 0, bDw = 0, bDh = 0;
+    COLORREF bandFill = bgCol_;
+    if (bandId_ != 0 && !items_.empty()) {
+        band = LoadArtFromResource(bandId_);
+        if (band) SampleBandSky(bandId_, band);
+        if (band && band->GetWidth() > 0 && band->GetHeight() > 0) {
+            const Gdiplus::REAL iw = (Gdiplus::REAL)band->GetWidth();
+            const Gdiplus::REAL ih = (Gdiplus::REAL)band->GetHeight();
+            Gdiplus::REAL scale = (Gdiplus::REAL)W / iw;
+            if (ih * scale > (Gdiplus::REAL)H) scale = (Gdiplus::REAL)H / ih;
+            bDw = iw * scale; bDh = ih * scale;
+            bLeft = (Gdiplus::REAL)W - bDw;
+            bTop  = (Gdiplus::REAL)H - bDh;
+            // 上方留白 → 用图片"上边缘"的平均色；左侧留白 → 用"左边缘"的平均色
+            bandFill = (bTop > 0.5f) ? g_bandTopEdge : g_bandLeftEdge;
+        } else {
+            band = nullptr;
+        }
+    }
+
+    // ---- 背景填充 ----
+    {
+        HBRUSH br = CreateSolidBrush(band ? bandFill : bgCol_);
+        RECT all = { 0, 0, W, H };
+        FillRect(dc, &all, br);
+        DeleteObject(br);
+    }
+
+    // ---- 主题底图：整幅不抠，等比缩放到贴住窗口，右对齐 + 底对齐 ----
+    if (band) {
+        Gdiplus::Graphics gfx(dc);
+        gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+        gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+        const Gdiplus::REAL iw = (Gdiplus::REAL)band->GetWidth();
+        const Gdiplus::REAL ih = (Gdiplus::REAL)band->GetHeight();
+        const Gdiplus::REAL dw = bDw, dh = bDh, left = bLeft, top = bTop;
+        if (iw > 0 && ih > 0) {
+            gfx.DrawImage(band, Gdiplus::RectF(left, top, dw, dh),
+                          0.0f, 0.0f, iw, ih, Gdiplus::UnitPixel, nullptr);
+
+            const BYTE sr = GetRValue(bandFill), sg = GetGValue(bandFill), sb = GetBValue(bandFill);
+
+            // 图片左沿：从"左边那个纯色"淡入到图片，宽 ~22dp。
+            // 左边是纯色，所以淡出的终点正好等于左边底色，接缝自然消失。
+            if (left > 0) {
+                const Gdiplus::REAL fadeW = (Gdiplus::REAL)MulDiv(22, (int)dpi, 96);
+                const Gdiplus::REAL w2 = fadeW < dw ? fadeW : dw;
+                if (w2 > 0) {
+                    Gdiplus::RectF fs(left, top, w2, dh);
+                    Gdiplus::LinearGradientBrush fg(fs, Gdiplus::Color(255, sr, sg, sb),
+                                                    Gdiplus::Color(0, sr, sg, sb),
+                                                    Gdiplus::LinearGradientModeHorizontal);
+                    gfx.FillRectangle(&fg, fs);
+                }
+            }
+
+            // 上沿：只有"图片上方还有空白（宽图贴在下方时）"才需要糊一下
+            const Gdiplus::REAL fadeH = (Gdiplus::REAL)MulDiv(22, (int)dpi, 96);
+            if (top > 0 && fadeH > 0 && top + fadeH < (Gdiplus::REAL)H) {
+                Gdiplus::RectF strip(left, top, dw, fadeH);
+                Gdiplus::LinearGradientBrush lg(strip, Gdiplus::Color(255, sr, sg, sb),
+                                                Gdiplus::Color(0, sr, sg, sb),
+                                                Gdiplus::LinearGradientModeVertical);
+                gfx.FillRectangle(&lg, strip);
+            }
+
+            // 整窗一层很淡的白纱：文字压在画面上（比如熊猫的黑手臂）也能看清；
+            // 盖整窗而不是只盖图片，拉伸列与图片被压淡的程度一致，接缝不会因此露出来。
+            Gdiplus::SolidBrush veil(Gdiplus::Color(66, 255, 255, 255));
+            gfx.FillRectangle(&veil, Gdiplus::RectF(0.0f, 0.0f, (Gdiplus::REAL)W, (Gdiplus::REAL)H));
+        }
+    }
+
+    // ---- 右下角：熊猫吃竹子（GDI+，PNG 带 alpha）；只有候选行时才画 ----
+    if (!items_.empty()) if (Gdiplus::Bitmap* art = LoadArtFromResource(artId_)) {
+        const int artSize = artW_ > 0 ? artW_ - MulDiv(6, (int)dpi, 96) : MulDiv(44, (int)dpi, 96);
+        Gdiplus::Graphics gfx(dc);
+        gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+        // 作为背景水印：降低不透明度，保证文字清晰
+        Gdiplus::ImageAttributes ia;
+        Gdiplus::ColorMatrix cm = {};
+        cm.m[0][0] = 1.0f; cm.m[1][1] = 1.0f; cm.m[2][2] = 1.0f;
+        cm.m[3][3] = 0.72f;   // 整体不透明度（细节图需要更实一些）
+        ia.SetColorMatrix(&cm);
+        gfx.DrawImage(art, Gdiplus::RectF((Gdiplus::REAL)(W - artSize - MulDiv(2, (int)dpi, 96)),
+                                        (Gdiplus::REAL)(H - artSize - MulDiv(2, (int)dpi, 96)),
+                                        (Gdiplus::REAL)artSize, (Gdiplus::REAL)artSize),
+                      0.0f, 0.0f, (Gdiplus::REAL)art->GetWidth(), (Gdiplus::REAL)art->GetHeight(),
+                      Gdiplus::UnitPixel, &ia);
+    }
+}
+
 void CCandidateWindow::RecalcAndResize() {
     Ensure();
+    if (batch_ > 0) return;      // 批量更新中：等 EndUpdate 一次算完
     // 允许"只有顶部小框、没有候选行"的状态：英文模式没匹配到单词时也要显示输入内容
     if (!hwnd_ || (items_.empty() && code_.empty())) {
         layout_ = wubi::CandLayout();
@@ -713,99 +881,10 @@ void CCandidateWindow::Paint(HDC dc) {
     const int W = rc.right, H = rc.bottom;
     const UINT dpi = Dpi();
 
-    // ---- 主题底图：先算好几何，再决定"空出来那块"填什么颜色 ----
-    Gdiplus::Bitmap* band = nullptr;
-    Gdiplus::REAL bLeft = 0, bTop = 0, bDw = 0, bDh = 0;
-    COLORREF bandFill = bgCol_;
-    if (bandId_ != 0 && !items_.empty()) {
-        band = LoadArtFromResource(bandId_);
-        if (band) SampleBandSky(bandId_, band);
-        if (band && band->GetWidth() > 0 && band->GetHeight() > 0) {
-            const Gdiplus::REAL iw = (Gdiplus::REAL)band->GetWidth();
-            const Gdiplus::REAL ih = (Gdiplus::REAL)band->GetHeight();
-            Gdiplus::REAL scale = (Gdiplus::REAL)W / iw;
-            if (ih * scale > (Gdiplus::REAL)H) scale = (Gdiplus::REAL)H / ih;
-            bDw = iw * scale; bDh = ih * scale;
-            bLeft = (Gdiplus::REAL)W - bDw;
-            bTop  = (Gdiplus::REAL)H - bDh;
-            // 上方留白 → 用图片"上边缘"的平均色；左侧留白 → 用"左边缘"的平均色
-            bandFill = (bTop > 0.5f) ? g_bandTopEdge : g_bandLeftEdge;
-        } else {
-            band = nullptr;
-        }
-    }
-
-    // ---- 背景填充 ----
-    {
-        HBRUSH br = CreateSolidBrush(band ? bandFill : bgCol_);
-        RECT all = { 0, 0, W, H };
-        FillRect(dc, &all, br);
-        DeleteObject(br);
-    }
-
-    // ---- 主题底图：整幅不抠，等比缩放到贴住窗口，右对齐 + 底对齐 ----
-    if (band) {
-        Gdiplus::Graphics gfx(dc);
-        gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-        gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-        const Gdiplus::REAL iw = (Gdiplus::REAL)band->GetWidth();
-        const Gdiplus::REAL ih = (Gdiplus::REAL)band->GetHeight();
-        const Gdiplus::REAL dw = bDw, dh = bDh, left = bLeft, top = bTop;
-        if (iw > 0 && ih > 0) {
-            gfx.DrawImage(band, Gdiplus::RectF(left, top, dw, dh),
-                          0.0f, 0.0f, iw, ih, Gdiplus::UnitPixel, nullptr);
-
-            const BYTE sr = GetRValue(bandFill), sg = GetGValue(bandFill), sb = GetBValue(bandFill);
-
-            // 图片左沿：从"左边那个纯色"淡入到图片，宽 ~22dp。
-            // 左边是纯色，所以淡出的终点正好等于左边底色，接缝自然消失。
-            if (left > 0) {
-                const Gdiplus::REAL fadeW = (Gdiplus::REAL)MulDiv(22, (int)dpi, 96);
-                const Gdiplus::REAL w2 = fadeW < dw ? fadeW : dw;
-                if (w2 > 0) {
-                    Gdiplus::RectF fs(left, top, w2, dh);
-                    Gdiplus::LinearGradientBrush fg(fs, Gdiplus::Color(255, sr, sg, sb),
-                                                    Gdiplus::Color(0, sr, sg, sb),
-                                                    Gdiplus::LinearGradientModeHorizontal);
-                    gfx.FillRectangle(&fg, fs);
-                }
-            }
-
-            // 上沿：只有"图片上方还有空白（宽图贴在下方时）"才需要糊一下
-            const Gdiplus::REAL fadeH = (Gdiplus::REAL)MulDiv(22, (int)dpi, 96);
-            if (top > 0 && fadeH > 0 && top + fadeH < (Gdiplus::REAL)H) {
-                Gdiplus::RectF strip(left, top, dw, fadeH);
-                Gdiplus::LinearGradientBrush lg(strip, Gdiplus::Color(255, sr, sg, sb),
-                                                Gdiplus::Color(0, sr, sg, sb),
-                                                Gdiplus::LinearGradientModeVertical);
-                gfx.FillRectangle(&lg, strip);
-            }
-
-            // 整窗一层很淡的白纱：文字压在画面上（比如熊猫的黑手臂）也能看清；
-            // 盖整窗而不是只盖图片，拉伸列与图片被压淡的程度一致，接缝不会因此露出来。
-            Gdiplus::SolidBrush veil(Gdiplus::Color(66, 255, 255, 255));
-            gfx.FillRectangle(&veil, Gdiplus::RectF(0.0f, 0.0f, (Gdiplus::REAL)W, (Gdiplus::REAL)H));
-        }
-    }
-
-    // ---- 右下角：熊猫吃竹子（GDI+，PNG 带 alpha）；只有候选行时才画 ----
-    if (!items_.empty()) if (Gdiplus::Bitmap* art = LoadArtFromResource(artId_)) {
-        const int artSize = artW_ > 0 ? artW_ - MulDiv(6, (int)dpi, 96) : MulDiv(44, (int)dpi, 96);
-        Gdiplus::Graphics gfx(dc);
-        gfx.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-        // 作为背景水印：降低不透明度，保证文字清晰
-        Gdiplus::ImageAttributes ia;
-        Gdiplus::ColorMatrix cm = {};
-        cm.m[0][0] = 1.0f; cm.m[1][1] = 1.0f; cm.m[2][2] = 1.0f;
-        cm.m[3][3] = 0.72f;   // 整体不透明度（细节图需要更实一些）
-        ia.SetColorMatrix(&cm);
-        gfx.DrawImage(art, Gdiplus::RectF((Gdiplus::REAL)(W - artSize - MulDiv(2, (int)dpi, 96)),
-                                        (Gdiplus::REAL)(H - artSize - MulDiv(2, (int)dpi, 96)),
-                                        (Gdiplus::REAL)artSize, (Gdiplus::REAL)artSize),
-                      0.0f, 0.0f, (Gdiplus::REAL)art->GetWidth(), (Gdiplus::REAL)art->GetHeight(),
-                      Gdiplus::UnitPixel, &ia);
+    // ---- 背景（底色 + 风景条 + 白纱 + 右下角装饰图）：与候选文字无关，
+    //      尺寸/主题不变就是同一张图，合成一次缓存起来，每帧只贴一次 ----
+    if (EnsureBackdrop(W, H)) {
+        BitBlt(dc, 0, 0, W, H, bgDc_, 0, 0, SRCCOPY);
     }
 
     // ---- 外框（淡绿灰）----
@@ -974,24 +1053,39 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
         if (self) {
-            // 双缓冲：先画到内存位图再整体贴上，避免逐条画文字/贴图时闪
+            // 双缓冲：先画到内存位图再整体贴上，避免逐条画文字/贴图时闪。
+            // 位图按窗口尺寸复用 —— 以前每帧 CreateCompatibleBitmap 一次，
+            // 按键密集时 GDI 句柄一直在分配/释放。
             RECT rc = { 0, 0, 0, 0 };
             GetClientRect(hwnd, &rc);
             const int w = rc.right, h = rc.bottom;
+            bool done = false;
             if (w > 0 && h > 0) {
-                HDC mem = CreateCompatibleDC(dc);
-                HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
-                if (mem && bmp) {
-                    HGDIOBJ oldBmp = SelectObject(mem, bmp);
-                    self->Paint(mem);
-                    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-                    SelectObject(mem, oldBmp);
+                if (self->paintW_ != w || self->paintH_ != h || !self->paintDc_ || !self->paintBmp_) {
+                    if (self->paintDc_) {
+                        if (self->paintOld_) SelectObject(self->paintDc_, self->paintOld_);
+                        if (self->paintBmp_) DeleteObject(self->paintBmp_);
+                        DeleteDC(self->paintDc_);
+                        self->paintDc_ = nullptr; self->paintBmp_ = nullptr; self->paintOld_ = nullptr;
+                    }
+                    self->paintDc_ = CreateCompatibleDC(dc);
+                    self->paintBmp_ = self->paintDc_ ? CreateCompatibleBitmap(dc, w, h) : nullptr;
+                    if (self->paintDc_ && self->paintBmp_) {
+                        self->paintOld_ = (HBITMAP)SelectObject(self->paintDc_, self->paintBmp_);
+                        self->paintW_ = w; self->paintH_ = h;
+                    } else {
+                        if (self->paintDc_) { DeleteDC(self->paintDc_); self->paintDc_ = nullptr; }
+                        if (self->paintBmp_) { DeleteObject(self->paintBmp_); self->paintBmp_ = nullptr; }
+                        self->paintW_ = self->paintH_ = 0;
+                    }
                 }
-                if (bmp) DeleteObject(bmp);
-                if (mem) DeleteDC(mem);
-            } else {
-                self->Paint(dc);
+                if (self->paintDc_) {
+                    self->Paint(self->paintDc_);
+                    BitBlt(dc, 0, 0, w, h, self->paintDc_, 0, 0, SRCCOPY);
+                    done = true;
+                }
             }
+            if (!done) self->Paint(dc);
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -1003,7 +1097,7 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
 }
 
 void CCandidateWindow::ShowAt(const RECT& caret) {
-    LogLine(L"cand show: items=%zu code=%zu status=%d menu=%d plain=%d %dx%d",
+    LogLine(L"cand show: items=%zu code=%zu menu=%d plain=%d %dx%d",
             items_.size(), code_.size(), (int)menuMode_, (int)plain_, width_, height_);
     Ensure();
     if (!hwnd_ || (items_.empty() && code_.empty() && !menuMode_)) { Hide(); return; }
@@ -2662,63 +2756,81 @@ void CTextService::ShowCandidateList(const std::vector<std::wstring>& display) {
         // 还在组码但一个候选都没匹配到：也要留下顶部编码框，
         // 否则屏幕上一片空白、用户不知道输入法是否在工作。
         // （编码为空时 ShowAt 会自己隐藏，所以这里安全）
+        m_candWnd.BeginUpdate();
         m_candWnd.SetPlain(false);   // FlashStatus 会把"纯文本"打开（那里不画序号），别带到这里
         m_candWnd.SetLetterLabels(m_letterLabels);
         m_candWnd.SetItems(display, m_settings.CandVertical != 0);
+        m_candWnd.EndUpdate();
         if (QueryCaretRect(m_lastCaret)) m_hasCaret = true;
         m_candWnd.ShowAt(m_lastCaret);
         return;
     }
 
+    m_candWnd.BeginUpdate();
     m_candWnd.SetPlain(false);   // 同上：候选列表一律带序号
     m_candWnd.SetLetterLabels(m_letterLabels);
     LogLine(L"show list: items=%zu caret=%ld,%ld hasCaret=%d",
             display.size(), m_lastCaret.left, m_lastCaret.top, (int)m_hasCaret);
     m_candWnd.SetItems(display, m_settings.CandVertical != 0);
     m_candWnd.SetPinned(m_candPinned);
+    m_candWnd.EndUpdate();
 
     // 光标矩形（只读会话内取，避免影响输入）
     CTextService* self = this;
-    // RequestEditSession 可能返回 TF_S_ASYNC（SUCCEEDED，但回调在本函数返回之后才跑），
-    // 直接捕获栈上的 caret/haveCaret 就是往废栈帧里写。放到 shared_ptr 里让回调自己持有。
-    struct CaretProbe { RECT caret{ 0, 0, 0, 0 }; bool have = false; };
-    auto probe = std::make_shared<CaretProbe>();
-    CEditSession* s = new CEditSession([self, probe](TfEditCookie ec) -> HRESULT {
-        if (!self->m_context) return E_FAIL;      // 没在组码时（提示/自定义模式）没有 context
-        ITfContextView* view = nullptr;
-        if (FAILED(self->m_context->GetActiveView(&view)) || !view) return E_FAIL;
-        ITfRange* pRange = nullptr;
-        if (self->m_comp && SUCCEEDED(self->m_comp->GetRange(&pRange)) && pRange) {
-            RECT rc = { 0, 0, 0, 0 };
-            BOOL clipped = FALSE;
-            if (SUCCEEDED(view->GetTextExt(ec, pRange, &rc, &clipped))) {
-                probe->caret = rc;
-                probe->have = true;
-            }
-            pRange->Release();
-        }
-        view->Release();
-        if (!probe->have) {
-            // 兜底：取本线程焦点窗口的插入符位置（不使用全局钩子/鼠标坐标）
-            GUITHREADINFO gti = { sizeof(gti) };
-            if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret) {
-                POINT pt = { gti.rcCaret.left, gti.rcCaret.bottom };
-                if (ClientToScreen(gti.hwndCaret, &pt)) {
-                    probe->caret.left = probe->caret.right = pt.x;
-                    probe->caret.top = probe->caret.bottom = pt.y;
-                    probe->have = true;
+    // 组码文字永远是空的（编码只画在悬浮窗里），所以组码过程中插入符不会移动。
+    // 上一键已经用同步会话测过位置、而 GDI 插入符还在原处（±4px）的话，
+    // 就不用再开一次同步编辑会话 —— 每按一键两次会话，其中这次纯属重复劳动。
+    RECT caret = m_lastCaret;
+    bool haveCaret = m_hasCaret;
+    {
+        RECT g = {};
+        const bool moved = !m_hasCaret || !QueryCaretRectGdi(g) ||
+                           std::abs((int)g.left - (int)m_lastCaret.left) > 4 ||
+                           std::abs((int)g.top  - (int)m_lastCaret.top)  > 4;
+        if (moved) {
+            haveCaret = false;
+            // RequestEditSession 可能返回 TF_S_ASYNC（SUCCEEDED，但回调在本函数返回之后才跑），
+            // 直接捕获栈上的 caret/haveCaret 就是往废栈帧里写。放到 shared_ptr 里让回调自己持有。
+            struct CaretProbe { RECT caret{ 0, 0, 0, 0 }; bool have = false; };
+            auto probe = std::make_shared<CaretProbe>();
+            CEditSession* s = new CEditSession([self, probe](TfEditCookie ec) -> HRESULT {
+                if (!self->m_context) return E_FAIL;      // 没在组码时（提示/自定义模式）没有 context
+                ITfContextView* view = nullptr;
+                if (FAILED(self->m_context->GetActiveView(&view)) || !view) return E_FAIL;
+                ITfRange* pRange = nullptr;
+                if (self->m_comp && SUCCEEDED(self->m_comp->GetRange(&pRange)) && pRange) {
+                    RECT rc = { 0, 0, 0, 0 };
+                    BOOL clipped = FALSE;
+                    if (SUCCEEDED(view->GetTextExt(ec, pRange, &rc, &clipped))) {
+                        probe->caret = rc;
+                        probe->have = true;
+                    }
+                    pRange->Release();
                 }
-            }
+                view->Release();
+                if (!probe->have) {
+                    // 兜底：取本线程焦点窗口的插入符位置（不使用全局钩子/鼠标坐标）
+                    GUITHREADINFO gti = { sizeof(gti) };
+                    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret) {
+                        POINT pt = { gti.rcCaret.left, gti.rcCaret.bottom };
+                        if (ClientToScreen(gti.hwndCaret, &pt)) {
+                            probe->caret.left = probe->caret.right = pt.x;
+                            probe->caret.top = probe->caret.bottom = pt.y;
+                            probe->have = true;
+                        }
+                    }
+                }
+                return S_OK;
+            });
+            HRESULT hrSession = E_FAIL;
+            HRESULT hrReq = S_OK;
+            if (m_context) hrReq = m_context->RequestEditSession(m_tid, s, TF_ES_SYNC | TF_ES_READ, &hrSession);
+            s->Release();
+            if (FAILED(hrReq)) LogLine(L"show list: RequestEditSession failed 0x%08lX", (unsigned long)hrReq);
+            caret = probe->caret;
+            haveCaret = probe->have;
         }
-        return S_OK;
-    });
-    HRESULT hrSession = E_FAIL;
-    HRESULT hrReq = S_OK;
-    if (m_context) hrReq = m_context->RequestEditSession(m_tid, s, TF_ES_SYNC | TF_ES_READ, &hrSession);
-    s->Release();
-    if (FAILED(hrReq)) LogLine(L"show list: RequestEditSession failed 0x%08lX", (unsigned long)hrReq);
-    const RECT caret = probe->caret;
-    const bool haveCaret = probe->have;
+    }
 
     if (haveCaret) {
         m_lastCaret = caret;

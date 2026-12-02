@@ -377,6 +377,17 @@ if (Test-Path $x86dll) {
 # 以前这条检查读的是 dist\panda_tsf.dll，而 dist\data 恰好存在，所以看不出问题。
 $bdata = Join-Path $ws 'build\data'
 if (-not (Test-Path $bdata)) { & cmd /c mklink /J "$bdata" "$ws\data" | Out-Null }
+# 自检会调 DllRegisterServer，而它写的是 HKCU 键 —— 那会把 "用户级注册" 指向 build\panda_tsf.dll，
+# 于是全机器上的新进程都改加载开发版（HKLM 的 Program Files 注册被 HKCU 遮蔽）。
+# 所以先记下用户级注册原样，自检完再恢复／删除。
+$clsid  = '{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}'
+$hkcuCls = "HKCU:\Software\Classes\CLSID\$clsid"
+$hkcuSrv = Join-Path $hkcuCls 'InprocServer32'
+$hkcuTip = "HKCU:\Software\Microsoft\CTF\TIP\$clsid"
+$hadCls = Test-Path $hkcuCls
+$hadTip = Test-Path $hkcuTip
+$savedSrv = $null
+if ($hadCls -and (Test-Path $hkcuSrv)) { $savedSrv = (Get-ItemProperty -Path $hkcuSrv).'(default)' }
 $out = & $selftest $dll 2>&1 | Out-String
 Check 'LoadLibrary' ($out -match 'LoadLibrary OK') ''
 Check 'CoCreateInstance' ($out -match 'CoCreateInstance -> hr=0x00000000') ''
@@ -393,6 +404,7 @@ if ($out -match 'registered machine-wide') {
     Check 'DllRegisterServer' ($out -match 'DllRegisterServer -> hr=0x00000000') ''
     Check 'TSF 目录可见' ($out -match 'ours registered=YES') ''
 }
+
 "— 悬浮状态栏（单实例 + 前台显隐）—"
 # 回归：TSF 每个线程各建一个文本服务实例，旧实现每实例各建一条悬浮栏，切走应用又收不掉，
 # 桌面上会攒出 8~10 条「中 简 ，。 ⚙」。这里断言进程内始终只有 1 条、全释放后归零。
@@ -415,6 +427,15 @@ $env:WUBI_LOG = $logPath
 Remove-Item Env:\WUBI_LOG -ErrorAction SilentlyContinue
 $logOk = (Test-Path $logPath) -and ((Get-Content $logPath -Raw) -match 'DllMain: attach')
 Check 'log 写入' $logOk 'WUBI_LOG 覆盖路径（默认 %LOCALAPPDATA%\PandaWubi\)'
+
+
+# 还原用户级注册（见上面快照的说明）
+if ($hadCls) {
+    if ($savedSrv) { New-Item -Path $hkcuSrv -Force | Out-Null; Set-ItemProperty -Path $hkcuSrv -Name '(default)' -Value $savedSrv }
+} else {
+    Remove-Item -Path $hkcuCls -Recurse -Force -ErrorAction SilentlyContinue
+}
+if (-not $hadTip) { Remove-Item -Path $hkcuTip -Recurse -Force -ErrorAction SilentlyContinue }
 
 Pop-Location
 
