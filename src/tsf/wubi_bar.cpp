@@ -97,6 +97,7 @@ void StatusBar::Create(HINSTANCE inst, const std::wstring& iniPath, ClickFn onCl
 
 void StatusBar::Destroy() {
     if (!hwnd_) { want_ = false; return; }
+    if (gear_) { DestroyIcon(gear_); gear_ = nullptr; }
     // DestroyWindow 只能在建窗的那个线程调用。不是本线程时不要动它：
     // 既不清 USERDATA 也不把 hwnd_ 置空，否则窗口会变成既不销毁也不自检的幽灵。
     DWORD ownerTid = GetWindowThreadProcessId(hwnd_, nullptr);
@@ -391,14 +392,29 @@ void StatusBar::Paint(HDC dc) {
     }
 
     // 设置段：以前画的是字符 U+2699「⚙」——雅黑里没有这个字形，字体回退把用户看到的
-    // 变成了"一朵花"。这里改成 GDI 矢量画的齿轮：轮体 + 8 个齿 + 中心孔，与字体无关。
+    // 变成了"一朵花"。现在用用户给的齿轮图标（资源 20，gear.ico，16–64 多帧），
+    // 加载不出来时退回下面这段 GDI 矢量（同样的 8 齿轮廓），保证任何情况下都不是花。
     if (zones_.size() > 3) {
         const RECT r = zones_[3];
         const int cx = (r.left + r.right) / 2;
         const int cy = (r.top + r.bottom) / 2;
-        const int ri = S(3, dpi_);    // 中心孔半径
-        const int rr = S(5, dpi_);    // 轮体半径
-        const int rt = S(8, dpi_);    // 齿尖半径
+        if (!gear_ && inst_) {
+            const int gs = S(18, dpi_);
+            gear_ = (HICON)LoadImageW(inst_, MAKEINTRESOURCEW(20), IMAGE_ICON, gs, gs, LR_DEFAULTCOLOR);
+        }
+        if (gear_) {
+            const int gs = S(18, dpi_);
+            DrawIconEx(dc, cx - gs / 2, cy - gs / 2, gear_, gs, gs, 0, nullptr, DI_NORMAL);
+            SelectObject(dc, oldFont);
+            DeleteObject(font);
+            return;
+        }
+        // 形状照用户给的图标：8 个平顶梯形齿 + 粗环 + 大圆孔。
+        // 18px 下细线条图标会糊成一团（实测 16px 直接变墨块），所以用 GDI 矢量按同样的
+        // 轮廓重画：GDI 不做抗锯齿，小尺寸下反而干净。
+        const double R  = S(9, dpi_);      // 齿顶半径
+        const double Rv = S(6, dpi_);      // 齿根半径（环外缘）
+        const double Rh = S(3, dpi_);      // 中心孔半径
         const int penW = (dpi_ >= 144) ? S(2, dpi_) : 2;
         const COLORREF col = RGB(60, 64, 70);
 
@@ -406,18 +422,21 @@ void StatusBar::Paint(HDC dc) {
         HGDIOBJ oldPen = SelectObject(dc, pen);
         HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
 
-        const double kStep = 3.14159265358979323846 / 4.0;   // 8 齿
+        const double kPi = 3.14159265358979323846;
+        POINT pts[32];
         for (int i = 0; i < 8; ++i) {
-            const double a = i * kStep;
-            const int x1 = cx + (int)std::lround(std::cos(a) * rr);
-            const int y1 = cy - (int)std::lround(std::sin(a) * rr);
-            const int x2 = cx + (int)std::lround(std::cos(a) * rt);
-            const int y2 = cy - (int)std::lround(std::sin(a) * rt);
-            MoveToEx(dc, x1, y1, nullptr);
-            LineTo(dc, x2, y2);
+            const double base = (i * 45.0 - 90.0) * kPi / 180.0;
+            // 每个齿 4 个点：齿顶左、齿顶右、齿根右、齿根左（角度相对齿中心）
+            const double off[4] = { -12.0, 12.0, 19.0, 26.0 };
+            const double rad[4] = { R, R, Rv, Rv };
+            for (int k = 0; k < 4; ++k) {
+                const double a = base + off[k] * kPi / 180.0;
+                pts[i * 4 + k].x = cx + (LONG)std::lround(std::cos(a) * rad[k]);
+                pts[i * 4 + k].y = cy + (LONG)std::lround(std::sin(a) * rad[k]);
+            }
         }
-        Ellipse(dc, cx - rr, cy - rr, cx + rr + 1, cy + rr + 1);
-        Ellipse(dc, cx - ri, cy - ri, cx + ri + 1, cy + ri + 1);
+        Polygon(dc, pts, 32);
+        Ellipse(dc, cx - (int)Rh, cy - (int)Rh, cx + (int)Rh + 1, cy + (int)Rh + 1);
 
         SelectObject(dc, oldBrush);
         SelectObject(dc, oldPen);

@@ -4,6 +4,10 @@ $drawOk = $false
 try { Add-Type -AssemblyName System.Drawing.Common -ErrorAction Stop; $drawOk = $true } catch { }
 if (-not $drawOk) { try { $null = [System.Drawing.Icon]; $drawOk = $true } catch { } }
 $ErrorActionPreference = 'Continue'
+# 子进程（panda-cli / tsf-host）输出是 UTF-8。调用方的控制台代码页若被改成 GBK（936），
+# 这些中文断言会全部比对失败（同一份二进制手工跑又是对的）。这里按 UTF-8 解码，与外部环境无关。
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+try { $OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $ws = Split-Path $PSScriptRoot -Parent
 $cli = Join-Path $ws 'build\panda-cli.exe'
 $dictTsv = Join-Path $ws 'data\qqwubi86.dict.tsv'

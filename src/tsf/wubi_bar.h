@@ -58,6 +58,7 @@ private:
     bool trad_    = false;
     bool caps_    = false;     // CapsLock 是否开着（栏上显示「A」/「a」）
     HICON icon_   = nullptr;   // 最左边的产品 Logo
+    HICON gear_   = nullptr;   // 设置段的齿轮（资源 20；缺失时退回矢量画）
     std::wstring iconName_ = L"panda.ico";   // 当前主题的图标文件名
     int themeIdx_ = 0;                       // 0=熊猫 1=狸花猫 2=田园犬 3=丹顶鹤
 
