@@ -134,6 +134,14 @@ private:
     // 单键输入时，第 2 位放"该键重复四次"对应的字（QQ五笔 的行为：k -> 中 / 口(kkkk)）
     void InsertKeyRepeat(std::string_view input, std::vector<Candidate>& out, size_t maxCandidates) const;
     std::unordered_map<std::string, uint32_t> userIndex_;              // "code|word" -> entries_ 下标
+    // 用户词按 code 升序的下标。原来每次查询都遍历整个 userIndex_（近 3000 条），
+    // 前缀匹配只要 lower_bound 之后的一段。
+    mutable std::vector<uint32_t> userSorted_;
+    mutable bool userSortedDirty_ = true;
+    // bin 与 TSV 两条路径原来各写了一套排序/去重，同一查询在两种词库下顺序不同。
+    // 现在两条路径都只负责收集 exact + prefix，统一交给这里收尾。
+    void RankAndDedupe(std::string_view input, size_t maxCandidates,
+                       std::vector<Candidate>& merged, std::vector<Candidate>& out) const;
 
     // 二进制模式
     void*        hFile_ = nullptr;

@@ -140,6 +140,8 @@ void Dictionary::ResetState() {
     level1_.clear();
     level1Built_ = false;
     userIndex_.clear();
+    userSorted_.clear();
+    userSortedDirty_ = true;
     stats_ = Stats{};
 }
 
@@ -202,6 +204,7 @@ void Dictionary::AddUserWord(const std::string& code, const std::string& word, i
     e.user = true;
     IndexOne(std::move(e));
     userIndex_[key] = idx;   // 必须登记，否则二进制模式下 CollectUserCandidates 看不到
+    userSortedDirty_ = true; // 新词要进用户词前缀索引（下次查询时重建）
 }
 
 void Dictionary::BuildSortedIndex() const {
@@ -273,22 +276,6 @@ std::vector<Candidate> Dictionary::LookupExact(std::string_view code) const {
     });
     stats_.exactHits = hits.size();
     return hits;
-}
-namespace {
-// 合并"完全匹配 + 前缀匹配"，按词去重（同一词的多码只显示一次，保留排名最高者）
-void MergeDedupe(std::vector<Candidate>&& exact, std::vector<Candidate>&& prefix,
-                 size_t maxCandidates, std::vector<Candidate>& out) {
-    std::unordered_set<std::string> seen;
-    seen.reserve(exact.size() + prefix.size());
-    auto push = [&](Candidate&& c) -> bool {
-        if (out.size() >= maxCandidates) return false;
-        if (!seen.insert(c.word).second) return true;   // 已出现过，跳过但继续
-        out.push_back(std::move(c));
-        return true;
-    };
-    for (auto& c : exact)  push(std::move(c));
-    for (auto& c : prefix) if (out.size() < maxCandidates) push(std::move(c));
-}
 }
 namespace {
 // 候选优劣：用户词优先 > 码短优先 > 权重大优先
@@ -375,31 +362,12 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
 
         std::vector<Candidate> pf;
         while (!heap.empty()) { pf.push_back(heap.top()); heap.pop(); }
-        std::sort(pf.begin(), pf.end(), [this, &input](const Candidate& a, const Candidate& b) { return BetterCand(a, b, input.size()); });
         std::vector<Candidate> merged;
         merged.reserve(exact.size() + pf.size() + 8);
         for (auto& c : exact) merged.push_back(std::move(c));
         for (auto& c : pf)    merged.push_back(std::move(c));
         CollectUserCandidates(input, merged, allowWords);   // 用户词不在映射区，必须单独并入
-        std::sort(merged.begin(), merged.end(), [this, &input](const Candidate& a, const Candidate& b) { return BetterCand(a, b, input.size()); });
-        std::unordered_set<std::string> seen;
-        std::vector<Candidate> tail;   // mode==2 时把这些沉到末尾
-        for (auto& c : merged) {
-            if (out.size() >= (size_t)maxCandidates) break;
-            if (!seen.insert(c.word).second) continue;
-            if (IsLevel1Noise(c, input.size())) {
-                if (level1Mode_ == 1) continue;            // 隐藏
-                tail.push_back(std::move(c));              // 沉底
-                continue;
-            }
-            out.push_back(std::move(c));
-        }
-        for (auto& c : tail) {
-            if (out.size() >= (size_t)maxCandidates) break;
-            out.push_back(std::move(c));
-        }
-        EnsureExactFirst(input, out);
-        InsertKeyRepeat(input, out, maxCandidates);
+        RankAndDedupe(input, maxCandidates, merged, out);
         return out;
     }
 
@@ -410,7 +378,7 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
     if (it != buckets_.end()) {
         for (uint32_t i : it->second) {
             const Entry& e = entries_[i];
-            if (!allowWords && Utf8CharCount(e.word) >= 2) continue;   // 不足四码不出词
+            if (!allowWords && !e.user && Utf8CharCount(e.word) >= 2) continue;   // 不足四码不出词（用户词除外）
             exact.push_back(Candidate{ e.word, e.code, e.weight, e.user });
         }
     }
@@ -428,7 +396,9 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
         if (e.code.size() <= pfx.size()) continue;
         if (e.code.compare(0, pfx.size(), pfx) != 0) break;
         ++scanned;
-        if (!allowWords && Utf8CharCount(e.word) >= 2) continue;   // 不足四码不出词
+        // 不足四码不出词 —— 但用户词例外：那是用户自己指定要的（自定义短语、学过的词），
+        // bin 路径的 CollectUserCandidates 一直是这样，TSV 路径漏了这条，两条路径才会不一致。
+        if (!allowWords && !e.user && Utf8CharCount(e.word) >= 2) continue;
         // 同 bin 路径：先裸字段预筛，落选的不构造 Candidate
         if (heap.size() < maxCandidates) heap.push(Candidate{ e.word, e.code, e.weight, e.user });
         else if (e.user || RawWins(e.code.size(), e.weight, e.word, heap.top(), input.size())) {
@@ -441,23 +411,44 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
 
     std::vector<Candidate> pf;
     while (!heap.empty()) { pf.push_back(heap.top()); heap.pop(); }
-    std::sort(pf.begin(), pf.end(), [this, &input](const Candidate& a, const Candidate& b) { return BetterCand(a, b, input.size()); });
-    MergeDedupe(std::move(exact), std::move(pf), maxCandidates, out);
-    if (level1Mode_ != 0) {
-        std::vector<Candidate> keep, tail;
-        for (auto& c : out) {
-            if (IsLevel1Noise(c, input.size())) tail.push_back(std::move(c));
-            else keep.push_back(std::move(c));
+    std::vector<Candidate> merged;
+    merged.reserve(exact.size() + pf.size() + 8);
+    for (auto& c : exact) merged.push_back(std::move(c));
+    for (auto& c : pf)    merged.push_back(std::move(c));
+    RankAndDedupe(input, maxCandidates, merged, out);
+    return out;
+}
+
+// 候选收尾：排序（BetterCand）→ 按词去重 → 一级简码噪声沉降/隐藏 → 简码字前置 → 单键重复字。
+// bin 与 TSV 两条路径原来各写了一份，规则还有出入（bin 全量重排、TSV 精确在前不重排），
+// 于是同一个查询换个词库就换了顺序。统一到这里，两套词库的表现才一致。
+void Dictionary::RankAndDedupe(std::string_view input, size_t maxCandidates,
+                               std::vector<Candidate>& merged, std::vector<Candidate>& out) const {
+    std::sort(merged.begin(), merged.end(),
+              [this, &input](const Candidate& a, const Candidate& b) {
+                  return BetterCand(a, b, input.size());
+              });
+    std::unordered_set<std::string> seen;
+    seen.reserve(merged.size() * 2 + 8);
+    std::vector<Candidate> tail;   // level1Mode==2 时这些沉到末尾
+    for (auto& c : merged) {
+        if (out.size() >= maxCandidates) break;
+        if (!seen.insert(c.word).second) continue;
+        if (level1Mode_ != 0 && IsLevel1Noise(c, input.size())) {
+            if (level1Mode_ == 1) continue;   // 隐藏
+            tail.push_back(std::move(c));     // 沉底
+            continue;
         }
-        out.clear();
-        for (auto& c : keep) { if (out.size() >= (size_t)maxCandidates) break; out.push_back(std::move(c)); }
-        if (level1Mode_ == 2) {
-            for (auto& c : tail) { if (out.size() >= (size_t)maxCandidates) break; out.push_back(std::move(c)); }
+        out.push_back(std::move(c));
+    }
+    if (level1Mode_ == 2) {
+        for (auto& c : tail) {
+            if (out.size() >= maxCandidates) break;
+            out.push_back(std::move(c));
         }
     }
     EnsureExactFirst(input, out);
     InsertKeyRepeat(input, out, maxCandidates);
-    return out;
 }
 // ---------------------------------------------------------------- 二进制格式（mmap）
 void Dictionary::UnmapBinary() {
@@ -1071,14 +1062,28 @@ bool Dictionary::RawWins(size_t codeLen, int64_t weight, std::string_view word,
 
 void Dictionary::CollectUserCandidates(std::string_view code, std::vector<Candidate>& out, bool allowWords) const {
     (void)allowWords;   // 用户词一律出，不按"不足四码不出词"过滤
-    for (const auto& kv : userIndex_) {
-        const uint32_t idx = kv.second;
-        if (idx >= entries_.size()) continue;
-        const Entry& e = entries_[idx];
+    if (userIndex_.empty()) return;
+    // 用户词上千条时，每次按键都全表扫一遍纯属浪费：按 code 排好序，前缀只需要 lower_bound 之后的一段。
+    // 学新词只置脏标记，下一次查询重建一次（一次排序 ≪ 每键扫全表）。
+    if (userSortedDirty_) {
+        userSorted_.clear();
+        userSorted_.reserve(userIndex_.size());
+        for (const auto& kv : userIndex_) {
+            if (kv.second < entries_.size()) userSorted_.push_back(kv.second);
+        }
+        std::sort(userSorted_.begin(), userSorted_.end(),
+                  [this](uint32_t a, uint32_t b) { return entries_[a].code < entries_[b].code; });
+        userSortedDirty_ = false;
+    }
+    auto it = std::lower_bound(userSorted_.begin(), userSorted_.end(), code,
+        [this](uint32_t i, std::string_view c) {
+            return std::string_view(entries_[i].code) < c;
+        });
+    for (; it != userSorted_.end(); ++it) {
+        const Entry& e = entries_[*it];
         if (e.code.size() < code.size()) continue;
-        if (e.code.compare(0, code.size(), code) != 0) continue;
+        if (e.code.compare(0, code.size(), code) != 0) break;
         // 用户词（Ctrl+= 自造词、Ctrl+Shift+= 自定义短语）不受"不足四码不出词"限制：
-
         // 那是用户自己指定要的，两码也该直接出。
         // 1 码时让位给一级简码：否则"打 a 出 苹果"会顶掉最常用的单字
         if (code.size() < 2 && Utf8CharCount(e.word) >= 2) continue;
@@ -1104,6 +1109,7 @@ void Dictionary::BumpUserWord(const std::string& code, const std::string& word, 
     buckets_[e.code].push_back(idx);
     entries_.push_back(std::move(e));
     userIndex_[key] = idx;
+    userSortedDirty_ = true;
     InsertSortedIndex(idx);
 }
 // ---------------------------------------------------------------- Transliteration

@@ -1456,6 +1456,10 @@ private:
     // 顶字上屏（四码满了再打第五个键）时，旧的组合串会在稍后才回调 OnCompositionTerminated；
     // 那次回调要保留 composer 里的新码、不要清状态，否则第五个键看起来被吞掉了
     bool m_keepCodeOnTerminate = false;
+    // "顶字上屏"的终止回调正常情况下几毫秒内就到；宿主不发就一直挂着，
+    // 所以给个时限，超时后这个标志作废（否则会吃掉下一次真正的外部终止）。
+    DWORD m_keepCodeDeadline = 0;
+    static constexpr DWORD kKeepCodeTimeoutMs = 500;
     bool m_shiftDown = false;
     bool m_shiftUsed = false;
     DWORD m_statusClickTick = 0;   // 最近一次点/右键状态窗的时刻（点完别被"丢焦点"顺手收起）
@@ -2007,12 +2011,19 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie, ITfComposition*
         m_comp->Release();
         m_comp = nullptr;
     }
-    if (m_keepCodeOnTerminate) {
+    if (m_keepCodeOnTerminate &&
+        (DWORD)(GetTickCount() - m_keepCodeDeadline) < kKeepCodeTimeoutMs) {
         // 这是"顶字上屏"结束旧组合串的回调：composer 里已经装好了新码，
         // 不要 Reset、不要把候选窗收掉——等用户打下一键再开新组合串。
         m_keepCodeOnTerminate = false;
         LogLine(L"OnCompositionTerminated: keep code=%hs after auto-commit", m_composer.Code().c_str());
         return S_OK;
+    }
+    // 超时（宿主没为那次自动上屏发终止回调）：标志作废，按普通终止处理。
+    // 否则它一直挂着，用户切走窗口时的那次终止会被它吃掉，留下上一轮的死编码。
+    if (m_keepCodeOnTerminate) {
+        m_keepCodeOnTerminate = false;
+        LogLine(L"OnCompositionTerminated: stale keep flag dropped");
     }
     m_composer.Reset();
     m_candWnd.Hide();
@@ -4224,6 +4235,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
                 // 会把刚开的那个新组合串掐掉（第五个键就"被吞掉"了）。
                 LogLine(L"auto-commit %zu chars, continue with code=%hs", o.commit.size(), o.commitCode.c_str());
                 m_keepCodeOnTerminate = true;
+                m_keepCodeDeadline = GetTickCount();
                 CommitText(pic, o.commit, o.commitCode, /*resetComposer=*/false);
                 RefreshCandidates(pic);      // 候选窗照常显示新码的候选（组合串等下一键再开）
                 *pfEaten = TRUE;

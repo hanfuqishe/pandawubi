@@ -37,6 +37,27 @@ $out = & $cli $dict lookup trnt 2>&1 | Out-String
 Check 'lookup trnt (一级常用)' ($out -match '我\[trnt') '我 在第一候选'
 $out = & $cli $dict lookup a 2>&1 | Out-String
 Check 'lookup a (一级简码)' ($out -match '工\[a,') '工 在第一候选'
+"— 词库格式：同一份词库在 bin 与 TSV 下候选顺序必须一致 —"
+# 以前两条路径各写一套排序/去重：bin 全量重排、TSV 精确在前不重排，
+# 于是同一个查询换个词库就换了顺序（还有 TSV 会吃掉不足四码的用户词）。
+$parityCodes = @('a', 'w', 'wq', 'trnt', 'aaaa', 'wqvb', 'xky', 'rhf', 'k', 'g')
+$parityBad = @()
+foreach ($c in $parityCodes) {
+    $ob = & $cli $dict lookup $c 2>&1 | Out-String
+    $ot = & $cli $dictTsv lookup $c 2>&1 | Out-String
+    $lb = ([regex]::Match($ob, 'candidate\(s\): (.*)')).Groups[1].Value.Trim()
+    $lt = ([regex]::Match($ot, 'candidate\(s\): (.*)')).Groups[1].Value.Trim()
+    if ($lb -ne $lt) { $parityBad += $c }
+}
+Check 'bin/TSV 候选顺序一致' ($parityBad.Count -eq 0) ("不一致: " + ($parityBad -join ','))
+$uw = Join-Path $ws 'build\parity_user.tsv'
+[IO.File]::WriteAllText($uw, "wqv`t自定义词A`t999999`r`n", (New-Object Text.UTF8Encoding $false))
+
+$ub = & $cli $dict usertest $uw wqv 1 2>&1 | Out-String
+$ut = & $cli $dictTsv usertest $uw wqv 1 2>&1 | Out-String
+$lb = ([regex]::Match($ub, 'code=wqv -> (.*)')).Groups[1].Value.Trim()
+$lt = ([regex]::Match($ut, 'code=wqv -> (.*)')).Groups[1].Value.Trim()
+Check 'bin/TSV 用户词一致' ($lb -ne '' -and $lb -eq $lt) ("bin=[$lb] tsv=[$lt]")
 
 "— 引擎：前缀查询性能 —"
 $out = & $cli $dict bench 20000 2>&1 | Out-String
