@@ -2,6 +2,7 @@
 #include "ipc.h"
 #include "panda_version.h"
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
+#include <cmath>
 #include <cstdio>
 
 namespace wubi {
@@ -82,6 +83,7 @@ void StatusBar::Create(HINSTANCE inst, const std::wstring& iniPath, ClickFn onCl
     RegisterClassExW(&wc);   // 已注册时忽略失败
 
     dpi_ = (int)BarDpi();
+    caps_ = (GetKeyState(VK_CAPITAL) & 1) != 0;
     LoadIcon_();      // 产品 Logo（和输入法指示器同一个 panda.ico）
     LoadPos();
     Layout();
@@ -170,20 +172,22 @@ void StatusBar::SavePos() {
 static int S(int v, int dpi) { return MulDiv(v, dpi, 96); }
 
 void StatusBar::Layout() {
-    // 段：拖动手柄 | 中英 | 简繁 | 设置
+    // 段：拖动手柄 | 中英 | 简繁 | 大小写 | 设置
     // （原来的"全角/半角（中文标点）"段已去掉：需要半角直接切英文模式，这个开关没有意义）
     const int pad  = S(5, dpi_);
     const int grip = S(24, dpi_);   // 最左边放产品 Logo（也是拖动区）
     const int segEN   = S(30, dpi_);
     const int segTrad = S(30, dpi_);
+    const int segCaps = S(22, dpi_);
     const int segSet  = S(26, dpi_);
     height_ = S(26, dpi_);
-    width_  = pad + grip + segEN + segTrad + segSet + pad;
+    width_  = pad + grip + segEN + segTrad + segCaps + segSet + pad;
 
     zones_.clear();
     int x = pad + grip;
     zones_.push_back(RECT{ x, 0, x + segEN, height_ });   x += segEN;
     zones_.push_back(RECT{ x, 0, x + segTrad, height_ }); x += segTrad;
+    zones_.push_back(RECT{ x, 0, x + segCaps, height_ }); x += segCaps;
     zones_.push_back(RECT{ x, 0, x + segSet, height_ });
 }
 
@@ -315,11 +319,27 @@ void StatusBar::SetState(bool english, bool trad) {
     if (hwnd_ && IsWindowVisible(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void StatusBar::SetCaps(bool on) {
+    if (caps_ == on) return;
+    caps_ = on;
+    if (hwnd_ && IsWindowVisible(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 int StatusBar::HitTest(int x) const {
     for (size_t i = 0; i < zones_.size(); ++i) {
         if (x >= zones_[i].left && x < zones_[i].right) return (int)i;
     }
     return -1;
+}
+
+// 段号 → 点击含义：0=中/英 1=简/繁 2=设置；大小写段只是指示，点了什么也不做（-1）
+static int ActionOfZone(int zone) {
+    switch (zone) {
+    case 0:  return 0;
+    case 1:  return 1;
+    case 3:  return 2;
+    default: return -1;   // 2 = 大小写指示段
+    }
 }
 
 void StatusBar::Paint(HDC dc) {
@@ -356,17 +376,52 @@ void StatusBar::Paint(HDC dc) {
                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     HGDIOBJ oldFont = SelectObject(dc, font);
 
+    // 段：中/英 | 简/繁 | 大小写 | 设置
     const wchar_t* texts[3] = {
         english_ ? L"英" : L"中",
         trad_ ? L"繁" : L"简",
-        L"\u2699",
+        caps_ ? L"A" : L"a",
     };
-    const bool active[3] = { english_, trad_, false };
+    const bool active[3] = { english_, trad_, caps_ };
 
     for (size_t i = 0; i < zones_.size() && i < 3; ++i) {
         RECT r = zones_[i];
         SetTextColor(dc, active[i] ? RGB(200, 70, 40) : RGB(60, 64, 70));
         DrawTextW(dc, texts[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    // 设置段：以前画的是字符 U+2699「⚙」——雅黑里没有这个字形，字体回退把用户看到的
+    // 变成了"一朵花"。这里改成 GDI 矢量画的齿轮：轮体 + 8 个齿 + 中心孔，与字体无关。
+    if (zones_.size() > 3) {
+        const RECT r = zones_[3];
+        const int cx = (r.left + r.right) / 2;
+        const int cy = (r.top + r.bottom) / 2;
+        const int ri = S(3, dpi_);    // 中心孔半径
+        const int rr = S(5, dpi_);    // 轮体半径
+        const int rt = S(8, dpi_);    // 齿尖半径
+        const int penW = (dpi_ >= 144) ? S(2, dpi_) : 2;
+        const COLORREF col = RGB(60, 64, 70);
+
+        HPEN pen = CreatePen(PS_SOLID, penW, col);
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+
+        const double kStep = 3.14159265358979323846 / 4.0;   // 8 齿
+        for (int i = 0; i < 8; ++i) {
+            const double a = i * kStep;
+            const int x1 = cx + (int)std::lround(std::cos(a) * rr);
+            const int y1 = cy - (int)std::lround(std::sin(a) * rr);
+            const int x2 = cx + (int)std::lround(std::cos(a) * rt);
+            const int y2 = cy - (int)std::lround(std::sin(a) * rt);
+            MoveToEx(dc, x1, y1, nullptr);
+            LineTo(dc, x2, y2);
+        }
+        Ellipse(dc, cx - rr, cy - rr, cx + rr + 1, cy + rr + 1);
+        Ellipse(dc, cx - ri, cy - ri, cx + ri + 1, cy + ri + 1);
+
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(pen);
     }
 
     SelectObject(dc, oldFont);
@@ -398,7 +453,12 @@ LRESULT CALLBACK StatusBar::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER: {
         if (wp != kBarTimer) break;
-        if (self) self->Reconcile();
+        if (self) {
+            // CapsLock 没有按键回调可达（宿主/TSF 先吃掉了），只能 500ms 轮询；
+            // SetCaps 内部状态没变就不重画。
+            self->SetCaps((GetKeyState(VK_CAPITAL) & 1) != 0);
+            self->Reconcile();
+        }
         return 0;
     }
     case WM_CLOSE:
@@ -452,7 +512,8 @@ LRESULT CALLBACK StatusBar::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         const int hit = self->HitTest(GET_X_LPARAM(lp));
-        if (hit >= 0 && self->onClick_) self->onClick_(hit);
+        const int act = (hit >= 0) ? ActionOfZone(hit) : -1;   // 大小写段只是指示
+        if (act >= 0 && self->onClick_) self->onClick_(act);
         return 0;
     }
     case WM_RBUTTONUP: {

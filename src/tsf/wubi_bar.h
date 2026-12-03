@@ -30,6 +30,7 @@ public:
     bool Wanted()  const { return want_; }
 
     void SetState(bool english, bool trad);
+    void SetCaps(bool on);                        // 大小写（CapsLock）指示
     void SetIconFile(const std::wstring& name);   // 主题：panda.ico / cat.ico / dog.ico / crane.ico
     void SetThemeIndex(int idx);                  // 当前主题序号（右键菜单打勾用）
     void SetDocFocus(bool on);                   // 当前有没有"文档输入焦点"（没有就不显示）
@@ -55,6 +56,7 @@ private:
 
     bool english_ = false;
     bool trad_    = false;
+    bool caps_    = false;     // CapsLock 是否开着（栏上显示「A」/「a」）
     HICON icon_   = nullptr;   // 最左边的产品 Logo
     std::wstring iconName_ = L"panda.ico";   // 当前主题的图标文件名
     int themeIdx_ = 0;                       // 0=熊猫 1=狸花猫 2=田园犬 3=丹顶鹤
