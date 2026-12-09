@@ -1370,7 +1370,7 @@ private:
     HRESULT CommitText(ITfContext* pic, const std::wstring& text,
                        const std::string& learnCode = std::string(), bool resetComposer = true);
     void    EnsureComposer();
-    HRESULT CommitString(ITfContext* pic, const std::wstring& text);
+    HRESULT CommitString(ITfContext* pic, const std::wstring& text, bool remember = true);
     void    LoadDataOnce();
     HRESULT CancelComposition(ITfContext* pic);
     void    RefreshCandidates(ITfContext* pic);
@@ -2200,7 +2200,7 @@ void CTextService::LoadDataOnce() {
 }
 
 // 直接插入一段文本（标点、简繁后上屏等），不走组码/候选流程
-HRESULT CTextService::CommitString(ITfContext* pic, const std::wstring& text) {
+HRESULT CTextService::CommitString(ITfContext* pic, const std::wstring& text, bool remember) {
     if (text.empty()) return S_OK;
     ITfContext* ctx = pic;
     ctx->AddRef();
@@ -2232,7 +2232,7 @@ HRESULT CTextService::CommitString(ITfContext* pic, const std::wstring& text) {
         return h;
     });
     ctx->Release();
-    if (SUCCEEDED(hr)) {
+    if (SUCCEEDED(hr) && remember) {
         RememberCommitted(text);        // 供"自定义词组"用 ← 回取
         RememberRecentCommit(text);     // 供 Z 键候选用
     }
@@ -3818,6 +3818,12 @@ bool CTextService::WantsKey(UINT vk, LPARAM lp) {
                (vk >= '0' && vk <= '9') || vk == VK_OEM_1 || vk == VK_OEM_7 ||
                vk == VK_OEM_MINUS || vk == VK_OEM_PLUS || IsPrintableVk(vk);
     }
+    // 数字键必须声明。不声明的话宿主根本不会把这一键转到输入法（TestKeyDown=TRUE 才会转），
+    // OnKeyDown 里「数字后接 ,/. 输出半角」的记账就永远看不到数字 —— 微信里输入 3 再打 .
+    // 出的就是全角句号。这里只是"要一份键"，OnKeyDown 里数字不吞（*pfEaten 保持 FALSE），
+    // 照常交给应用。小键盘也算（NumLock 开时 ToUnicode 同样给 '0'-'9'）。
+    if ((vk >= '0' && vk <= '9') || (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)) return true;
+
     if (vk == VK_OEM_1 && !(GetKeyState(VK_SHIFT) & 0x8000)) return true;   // 分号：便捷输入
 
     {                                                 // 中文标点接管：确实能映射才声明
@@ -4203,7 +4209,22 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
         *pfEaten = TRUE;
         return S_OK;
     }
-    // 非组码时更新待定状态：数字进入待定，其它键（除逗号句号）退出
+    // 数字：输入法自己上屏（见 WantsKey 里为什么必须声明数字键 —— 声明了宿主就不再自己插字，
+    // 不吞这一键就会整颗丢掉）。上屏成功后记进待定状态：紧跟着的 , / . 输出半角。
+    // 上屏失败（拿不到编辑会话，例如焦点在抖）就不吞，交回应用自己插。
+    // 注意 remember=false：数字不进"最近上屏"、也不进自定义词组的字符队列。
+    if (!m_comp && isDigitKey) {
+        wchar_t one[2] = { produced, 0 };
+        if (SUCCEEDED(CommitString(pic, std::wstring(one), false))) {
+            m_gate.pending = true;
+            LogLine(L"digit '%lc' committed by ime (half-width gate armed)", produced);
+            *pfEaten = TRUE;
+            return S_OK;
+        }
+        LogLine(L"digit '%lc' commit failed, pass through to app", produced);
+        return S_OK;
+    }
+    // 非组码时更新待定状态：其它键（除逗号句号）退出待定
     if (!m_comp) m_gate.NoteKey(isDigitKey, isCommaKey || isPeriodKey);
 
     // 组码进行中：所有键交给状态机

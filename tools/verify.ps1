@@ -14,6 +14,7 @@ $dictTsv = Join-Path $ws 'data\qqwubi86.dict.tsv'
 $dict = Join-Path $ws 'data\qqwubi86.bin'
 $selftest = Join-Path $ws 'build\tsf-selftest.exe'
 $dll = Join-Path $ws 'build\panda_tsf.dll'
+$hostExe = Join-Path $ws 'build\tsf-host.exe'
 $fail = 0
 function Check($name, $ok, $detail) {
     if ($ok) { "  PASS  $name  $detail" } else { "  FAIL  $name  $detail"; $script:fail++ }
@@ -264,6 +265,21 @@ $out = & $cli $dict gatesim '3!,' 2>&1 | Out-String
 Check 'Esc 后回到全角' ($out -match "全角 '，'") '取消待定后逗号为全角'
 $out = & $cli $dict gatesim '3a,' 2>&1 | Out-String
 Check '普通键退出待定' ($out -match "全角 '，'") '数字与逗号之间夹了字母则不打半角'
+# gatesim 只测逻辑。真实按键路径还有两个坑：WantsKey 不声明数字键，宿主根本不会把数字
+# 转给输入法（微信里就是这样，3 后面打 . 出全角句号）；声明了又必须自己上屏，否则数字丢。
+# 这条检查跑真正的 TSF 按键：tsf-host 里按 3 再按 . 应该得到 3.
+if (Test-Path $hostExe) {
+    $h1 = & $hostExe -send '3.' -hold 700 2>&1 | Out-String
+    Check '数字后按句号出半角' ($h1 -match 'edit text = "3\."') '3 再按 . -> 3.（不是 3。）'
+    $h2 = & $hostExe -send '3,' -hold 700 2>&1 | Out-String
+    Check '数字后按逗号出半角' ($h2 -match 'edit text = "3,"') '3 再按 , -> 3,（不是 3，）'
+    $h3 = & $hostExe -send '12.' -hold 700 2>&1 | Out-String
+    Check '两位数后按句号出半角' ($h3 -match 'edit text = "12\."') '连续数字只记一次待定'
+    $h4 = & $hostExe -send '3a.' -hold 700 2>&1 | Out-String
+    Check '数字与句号之间夹字母仍全角' ($h4 -match 'edit text = "3工。"') '中间夹字母退出待定：a 组码，句号把 #1 顶上去并输出全角。'
+} else {
+    "  SKIP  数字后半角标点（真实按键）  build\tsf-host.exe 不存在"
+}
 "— 四码后继续输入（顶字上屏）—"
 $out = & $cli $dict sim 'trntx' 2>&1 | Out-String
 Check '顶字上屏' ($out -match 'commit\+cont' -and $out -match "COMMIT='我'" -and $out -match "code='x'") 'trnt 满四码再按 x：上屏 我 并以 x 开新码'
