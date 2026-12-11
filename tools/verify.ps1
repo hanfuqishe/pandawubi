@@ -369,9 +369,17 @@ Check '用户词合并写' ($keep.Count -gt 0 -and -not (Test-Path "$uf.tmp")) '
 Remove-Item $uf, "$uf.tmp" -ErrorAction SilentlyContinue
 "— 候选排序可调 / 双端对比工具 —"
 $out = & $cli $dict order 0 2>&1 | Out-String
-Check 'order 模式0' ($out -match 'a\t1:工\t2:区\t3:东') '一级简码在前，其后按频率的二级简码'
+Check 'order 模式0' ($out -match 'a\t1:工\t2:或\t3:世') '一级简码在前，其后按字频'
 $out = & $cli $dict order 1 2>&1 | Out-String
-Check 'order 模式1' ($out -match 'a\t1:区') '纯词频模式下首位变为 区'
+Check 'order 模式1' ($out -match 'a\t1:其') '纯词频模式不按简码，首位按字频权重'
+
+$out = & $cli $dict lookup pg 2>&1 | Out-String
+Check 'pg 第2候选 写' ($out -match '定\[pg,[0-9]+\] 写\[pgn') '字频重排：QQ五笔 里 写 排第 2'
+$out = & $cli $dict lookup khkh 2>&1 | Out-String
+$line = ($out -split "`n" | Where-Object { $_ -match 'candidate\(s\)' } | Select-Object -First 1)
+$rareIdx = if ($line) { $line.IndexOf('踀') } else { -1 }
+$wordIdx = if ($line) { $line.IndexOf('中路') } else { -1 }
+Check '四码：生僻字在词后' ($rareIdx -gt $wordIdx -and $wordIdx -gt 0) '非常用字排在词组后面'
 $cmp = Join-Path $ws 'tools\compare-order.ps1'
 $fx  = Join-Path $ws 'tools\fixtures\qq-order-sample.tsv'
 $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $cmp -QqFile $fx 2>&1 | Out-String

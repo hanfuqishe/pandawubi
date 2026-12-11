@@ -8,6 +8,7 @@
 | 文件 | 说明 |
 |---|---|
 | `punc.ini` | 中文标点映射表（本项目自写，MIT 许可） |
+| `char-freq.tsv` | 汉字频率序号（Jun Da 字频表，9,900 字），单字排序用 |
 | `README.md` | 本文件 |
 
 ## 需要自行生成的五类数据
@@ -17,8 +18,18 @@
 | `qqwubi86.dict.tsv` | 主码表（码 / 词 / 权重 / 来源） | `tools\build-dict.ps1` |
 | `qqwubi86.bin` | 上面 TSV 的二进制形态，载入快 | `panda-cli pack data\qqwubi86.dict.tsv data\qqwubi86.bin` |
 | `char_fullcodes.tsv` | 单字五笔 86 全码，用于给词生成码 | `tools\build-dict.ps1 -Mode chars` |
+| `char-freq.tsv` | 单字排序用的字频序号（已随仓库提供，无需生成） | 见下节 |
 | `eng_words.txt` | 英文单词补全词表 | `tools\extract-eng.ps1` |
 | `simp2trad.dat` | 简→繁映射（16 位查表，可选） | `tools\build-simp2trad.ps1` |
+
+### 0. 字频表（`char-freq.tsv`，随仓库提供）
+
+`字 <TAB> 序号`，序号 1 = 最常用；取自 Jun Da《现代汉语语料库字频表》
+（经 [ruddfawcett/hanziDB.csv](https://github.com/ruddfawcett/hanziDB.csv) 整理，9,900 字）。
+
+`tools\build-dict.ps1` 用它给**所有单字**重算权重：`w = 1.2e8 * 2^(-序号/1200)`，
+词不动。字表外的单字（繁体/异体/生僻）权重压到 20000。缺这个文件时脚本会打印
+「字表 0 字」并保留原始权重——功能不缺，但排序会退回 Rime 的"独立成词频度"。
 
 ### 1. 主码表（必需）
 

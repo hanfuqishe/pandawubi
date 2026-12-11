@@ -71,6 +71,49 @@ foreach ($l in [IO.File]::ReadAllLines($QqWords)) {
 "QQ 独有词新增: $qqNew   (Rime 已覆盖: $qqSkip, 缺字无法生成: $noCode)"
 "最终条目: $($dict.Count)"
 
+# 单字权重改成"字频序号"驱动。
+#   Rime 自带的权重是"这个字单独成词时的频度"，和真实用字频率差得远：
+#   典型例子是 pg —— 室里 室/宝 的权重都高于 写，但语料里 写 比它俩常用得多，
+#   QQ五笔 把 写 排在第 2 位。所以单字统一按 data\char-freq.tsv 的序号重算权重，
+#   越常用权重越大：w = 1.2e8 * 2^(-序号/1200)，最低 1000。
+#   词（两个字及以上）不动，仍用 Rime/QQ 的词频。
+$freqPath = 'D:\MobileSync\hanfu\src\wubi\data\char-freq.tsv'
+$rank = @{}
+if (Test-Path $freqPath) {
+  foreach ($l in [IO.File]::ReadAllLines($freqPath)) {
+    if ($l.Length -eq 0 -or $l[0] -eq '#') { continue }
+    $p = $l.Split("`t"); if ($p.Count -ge 2) { $rank[$p[0]] = [int]$p[1] }
+  }
+}
+$reweighted = 0
+if ($rank.Count -gt 0) {
+  foreach ($k in @($dict.Keys)) {
+    $i = $k.IndexOf('|'); $w = $k.Substring($i + 1)
+    if ($w.Length -ne 1) { continue }
+    if (-not $rank.ContainsKey($w)) { continue }
+    $r = [int]$rank[$w]
+    $nw = [long][math]::Round(1.2e8 * [math]::Pow(2.0, -$r / 1200.0))
+    if ($nw -lt 1000) { $nw = 1000 }
+    $dict[$k] = $nw
+    $reweighted++
+  }
+}
+"单字按字频重排: $reweighted 条（字表 $($rank.Count) 字）"
+
+# 字表外的单字（繁体/异体/生僻字）没有频率序号，把旧权重压到最低一档，
+# 免得它们凭 Rime 的“独立成词频度”盖过常用字（典型：打 a 时 區/夢 跑到前面）。
+$demoted = 0
+if ($rank.Count -gt 0) {
+  foreach ($k in @($dict.Keys)) {
+    $i = $k.IndexOf('|'); $w = $k.Substring($i + 1)
+    if ($w.Length -ne 1) { continue }
+    if ($rank.ContainsKey($w)) { continue }
+    if ($dict[$k] -gt 20000) { $dict[$k] = 20000; $demoted++ }
+  }
+}
+"字表外单字压权: $demoted 条"
+
+
 $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine("code`tword`tweight`tsource")
 foreach ($k in $dict.Keys) {

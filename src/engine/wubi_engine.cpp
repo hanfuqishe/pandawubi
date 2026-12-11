@@ -1021,6 +1021,18 @@ static int CandTier(const std::string& wordUtf8) {
     return (int)v - 1;
 }
 int Dictionary::TierOf(const std::string& wordUtf8) { return CandTier(wordUtf8); }
+// 四码候选的最终次序（用户第二次修订）：非常用字要排在词组后面。
+//   一级汉字(常用) -> 词 -> 二级汉字(次常用) -> 其余(生僻)
+// 原来的次序是 一级 -> 二级 -> 词 -> 其余，用户打「四码」时看到次常用字挤在词前面，
+// 要求把"非常用"整体挪到词之后。
+static int CandTierRank(int tier) {
+    switch (tier) {
+    case 0:  return 0;      // 一级汉字
+    case 2:  return 1;      // 词
+    case 1:  return 2;      // 二级汉字
+    default: return 3;      // 其余
+    }
+}
 bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t inputLen) const {
     // 简码（码正好等于当前输入）永远排在最前：一级/二级/三级简码是"照码打出来的字"，
     // 不能被学习出来的词顶掉。用户报告：打 t 时 和 消失、打 tf 时 行 消失 —— 因为
@@ -1036,12 +1048,12 @@ bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t input
     // 同码长时词组优先于单字：实测 QQ五笔 就是这个行为（trnt→特性/选择性/我，aaaa→词组/工）。
     // 仅作用于"码短优先"模式；纯词频模式应严格按权重。
     // 四码全码时的词序（用户的规则）：
-    //   一级汉字 -> 二级汉字 -> 词 -> 其余（GBK 扩展字/生僻字），同级内按权重。
+    //   一级汉字 -> 词 -> 二级汉字 -> 其余（GBK 扩展字/生僻字），同级内按权重。
     // 不足四码不出词（在 Lookup 里已经过滤），这里保持"码短优先 + 权重"。
     if (sortMode_ == 0 && inputLen >= 4) {
-        const int ta = CandTier(a.word);
-        const int tb = CandTier(b.word);
-        if (ta != tb) return ta < tb;
+        const int ra = CandTierRank(CandTier(a.word));
+        const int rb = CandTierRank(CandTier(b.word));
+        if (ra != rb) return ra < rb;
     }
     if (a.weight != b.weight) return a.weight > b.weight;
     if (a.code.size() != b.code.size()) return a.code.size() < b.code.size();

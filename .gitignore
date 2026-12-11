@@ -23,6 +23,8 @@ evidence/
 # 生成的数据文件（见 data/README.md）
 data/*.tsv
 data/*.bin
+# 例外：字频表是自制的派生数据（只有字+序号），随仓库提供，构建单字排序要用
+!data/char-freq.tsv
 data/*.dat
 data/eng_words.txt
 
