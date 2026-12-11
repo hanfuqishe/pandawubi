@@ -1,4 +1,4 @@
-# build-setup.ps1 —— 打包安装程序 dist\PandaWubi-Setup-<版本>.exe
+﻿# build-setup.ps1 —— 打包安装程序 dist\PandaWubi-Setup-<版本>.exe
 #
 # 做法：用 Inno Setup 6 的 ISCC 编译 installer\panda.iss——先把 build\ 与 data\ 的产物拷进 dist\，
 # 再由 ISCC 打成单文件安装包（本机需装 Inno Setup 6）。
