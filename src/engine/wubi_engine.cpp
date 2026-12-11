@@ -294,8 +294,8 @@ std::vector<Candidate> Dictionary::Lookup(std::string_view input, size_t maxCand
     if (input.size() < 4) {
         auto charsOnly = LookupImpl(input, maxCandidates, /*allowWords=*/false);
         // 只有"真的出了单字"才认定这条路径足够；否则放开词再查一遍。
-        // 这里不能用 !empty()：CollectUserCandidates 无论 allowWords 都会塞用户词，
-        // 只要有一个同前缀的学习词/自造词，系统词就永远不出（xky 那类回归的根）。
+        // 不能用 !empty()：charsOnly 里可能只有一个"码刚好相同"的自造词/短语（例如 dz→地址），
+        // 那样系统里同前缀的字就永远不出（xky 那类回归的根）。
         for (const auto& c : charsOnly) {
             if (Utf8CharCount(c.word) == 1) return charsOnly;
         }
@@ -1073,7 +1073,6 @@ bool Dictionary::RawWins(size_t codeLen, int64_t weight, std::string_view word,
 }
 
 void Dictionary::CollectUserCandidates(std::string_view code, std::vector<Candidate>& out, bool allowWords) const {
-    (void)allowWords;   // 用户词一律出，不按"不足四码不出词"过滤
     if (userIndex_.empty()) return;
     // 用户词上千条时，每次按键都全表扫一遍纯属浪费：按 code 排好序，前缀只需要 lower_bound 之后的一段。
     // 学新词只置脏标记，下一次查询重建一次（一次排序 ≪ 每键扫全表）。
@@ -1096,8 +1095,12 @@ void Dictionary::CollectUserCandidates(std::string_view code, std::vector<Candid
         if (e.code.size() < code.size()) continue;
         if (e.code.compare(0, code.size(), code) != 0) break;
         // 用户词（Ctrl+= 自造词、Ctrl+Shift+= 自定义短语）不受"不足四码不出词"限制：
-        // 那是用户自己指定要的，两码也该直接出。
-        // 1 码时让位给一级简码：否则"打 a 出 苹果"会顶掉最常用的单字
+        // 那是用户自己指定要的，按它自己的码打出来就该直接出。
+        // 但"码比输入长"的前缀命中要守规矩：否则打 pg 会先蹦出 写史(pgkq)、定班(pggy) 这些
+        // 学出来的四码词，把 写 挤到后面去（用户就是这么发现 写 没排到第 2 的）。
+        // 1 码时让位给一级简码：否则"打 a 出 苹果"会顶掉最常用的单字。
+        const bool exactCode = (e.code.size() == code.size());
+        if (!allowWords && !exactCode && Utf8CharCount(e.word) >= 2) continue;
         if (code.size() < 2 && Utf8CharCount(e.word) >= 2) continue;
         out.push_back(Candidate{ e.word, e.code, e.weight, true });
     }
