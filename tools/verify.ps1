@@ -187,6 +187,10 @@ $out = & $cli $dict usertest $uFix aaa 1 2>&1 | Out-String
 Check '三级简码 aaa=工' ($out -match 'code=aaa -> 工') '隐藏/沉底模式下精确匹配仍豁免'
 $out = & $cli $dict usertest $uFix aaaa 1 2>&1 | Out-String
 Check '四码：一级字优先' ($out -match 'code=aaaa -> 工') 'aaaa 里 一级汉字 工 排在词前面'
+$out = & $cli $dict lookup ghgo 2>&1 | Out-String
+Check '四码：简码字让位' ($out -match 'candidate\(s\): 下来\[ghgo') 'ghg 已能打出 焉，ghgo 首候选应为 下来（焉 降到词后）'
+$out = & $cli $dict lookup trnt 2>&1 | Out-String
+Check '四码：高频简码字不让位' ($out -match 'candidate\(s\): 我\[trnt') '我 虽有一级简码 q，权重 1.19 亿仍压过 特性(7590 万)'
 "— 简繁转换 —"
 $out = & $cli $dict trad '汉语汉字简化龙' 2>&1 | Out-String
 Check 'trad' ($out -match '漢語漢字簡化龍') '汉语汉字简化龙 -> 漢語漢字簡化龍'

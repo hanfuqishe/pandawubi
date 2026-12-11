@@ -192,7 +192,9 @@ void Dictionary::AddUserWord(const std::string& code, const std::string& word, i
     const std::string key = code + "|" + word;
     auto it = userIndex_.find(key);
     if (it != userIndex_.end() && it->second < entries_.size()) {
-        entries_[it->second].weight = weight;
+        // 重新加载用户词表时也会走到这里：必须再跟词库权重比一次，
+        // 否则第二次加载会把上次合并好的权重覆盖回文件里的旧值（ghgo 焉 1400 万 压过 下来 1.12 亿）。
+        entries_[it->second].weight = std::max(weight, SystemWeightOf(code, word));
         entries_[it->second].user = true;
         return;   // 只改了权重：同码之间的先后由 BetterCand 决定，不必重排索引
     }
@@ -200,7 +202,8 @@ void Dictionary::AddUserWord(const std::string& code, const std::string& word, i
     Entry e;
     e.code = code;
     e.word = word;
-    e.weight = weight;
+    // 学习值可能比词库还低（旧记录/被清零过）：取较大者，否则会把常用词压到生僻字后面
+    e.weight = std::max(weight, SystemWeightOf(code, word));
     e.user = true;
     IndexOne(std::move(e));
     userIndex_[key] = idx;   // 必须登记，否则二进制模式下 CollectUserCandidates 看不到
@@ -1033,6 +1036,45 @@ static int CandTierRank(int tier) {
     default: return 3;      // 其余
     }
 }
+
+// 四码时一级汉字不再无条件优先，而是并入"词"的档位按权重比。
+// 理由：这类字在 1~3 码时就能打出来（ghg 就能出 焉），四码再让它压住同码的词，
+// 等于白费第四码——用户要的是 ghgo 先出 下来。aaaa->工、trnt->我 靠权重（1.12 亿/1.19 亿）照样在前。
+int Dictionary::Rank4(const Candidate& c) const {
+    const int r = CandTierRank(CandTier(c.word));
+    if (r != 0) return r;
+    // 一级**简码**（一码就能打出来的 25 个字：工/我/的/一…）仍然排最前：
+    // 它们在四码里的同码组中就是最高频的字（aaaa->工、trnt->我），
+    // 若跟词一起按权重比，会被用户词表里权重被学习到天花板的词（恭恭敬敬）压下去。
+    EnsureLevel1();
+    if (level1_.find(c.word) != level1_.end()) return 0;
+    return 1;   // 其余一级汉字并入"词"档：ghg 已能出的 焉 不再压住 ghgo 的 下来
+}
+
+// 词库里同一个 code+word 的权重。用户词的初始权重取 max(学习值, 词库值)：
+// 学习记录里的旧权重（焉 1400 万）不该把词库权重（下来 1.12 亿）盖掉。
+int64_t Dictionary::SystemWeightOf(const std::string& code, const std::string& word) const {
+    std::lock_guard<std::recursive_mutex> g(mu_);
+    if (bin_) {
+        size_t lo = 0, hi = 0;
+        if (!BinRange(code, lo, hi)) return 0;
+        for (size_t i = lo; i < hi; ++i) {
+            const BinaryRec& r = bin_[i];
+            if (r.codeLen != code.size()) continue;
+            if (word.size() != r.wordLen) continue;
+            if (memcmp(binBlob_ + r.wordOff, word.data(), r.wordLen) == 0) return r.weight;
+        }
+        return 0;
+    }
+    auto it = buckets_.find(code);
+    if (it == buckets_.end()) return 0;
+    for (uint32_t i : it->second) {
+        const Entry& e = entries_[i];
+        if (!e.user && e.code == code && e.word == word) return e.weight;
+    }
+    return 0;
+}
+
 bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t inputLen) const {
     // 简码（码正好等于当前输入）永远排在最前：一级/二级/三级简码是"照码打出来的字"，
     // 不能被学习出来的词顶掉。用户报告：打 t 时 和 消失、打 tf 时 行 消失 —— 因为
@@ -1043,18 +1085,20 @@ bool Dictionary::BetterCand(const Candidate& a, const Candidate& b, size_t input
         const bool eb = b.code.size() == inputLen;
         if (ea != eb) return ea;
     }
-    if (a.user != b.user) return a.user;              // 用户词永远最优先
+    // 四码全码时先比分档，再比"是不是用户词"：否则用户词表里学习出来的词
+    // （aaaa 恭恭敬敬、ghgo 焉）会把一级简码字/常用字整体压到后面。
+    if (sortMode_ == 0 && inputLen >= 4) {
+        const int ra4 = Rank4(a);
+        const int rb4 = Rank4(b);
+        if (ra4 != rb4) return ra4 < rb4;
+    }
+    if (a.user != b.user) return a.user;              // 用户词永远最优先（同档内）
     if (sortMode_ == 0 && a.code.size() != b.code.size()) return a.code.size() < b.code.size();
     // 同码长时词组优先于单字：实测 QQ五笔 就是这个行为（trnt→特性/选择性/我，aaaa→词组/工）。
     // 仅作用于"码短优先"模式；纯词频模式应严格按权重。
     // 四码全码时的词序（用户的规则）：
     //   一级汉字 -> 词 -> 二级汉字 -> 其余（GBK 扩展字/生僻字），同级内按权重。
     // 不足四码不出词（在 Lookup 里已经过滤），这里保持"码短优先 + 权重"。
-    if (sortMode_ == 0 && inputLen >= 4) {
-        const int ra = CandTierRank(CandTier(a.word));
-        const int rb = CandTierRank(CandTier(b.word));
-        if (ra != rb) return ra < rb;
-    }
     if (a.weight != b.weight) return a.weight > b.weight;
     if (a.code.size() != b.code.size()) return a.code.size() < b.code.size();
     return a.word < b.word;
@@ -1118,7 +1162,7 @@ void Dictionary::BumpUserWord(const std::string& code, const std::string& word, 
     Entry e;
     e.code = code;
     e.word = word;
-    e.weight = delta;
+    e.weight = std::max(delta, SystemWeightOf(code, word));
     e.user = true;
     uint32_t idx = (uint32_t)entries_.size();
     buckets_[e.code].push_back(idx);

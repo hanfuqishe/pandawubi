@@ -120,6 +120,13 @@ private:
     mutable bool level1Built_ = false;
     // inputLen = 当前输入的码长：1..3（简码）只出单字；4 码（全码）按 一级字/二级字/词/其余 排序
     bool BetterCand(const Candidate& a, const Candidate& b, size_t inputLen = 4) const;
+    // 四码时的档位：词/一级汉字同档(1)，二级 2，其余 3。
+    // 一级汉字不再无条件压过词——它多半在 1~3 码就能打出来（用户：ghg 已出「焉」，
+    // ghgo 要让「下来」排第一），同档之后按权重比。
+    int Rank4(const Candidate& c) const;
+    // 词库里同一个 code+word 的权重（没有则返回 0）。用户词的初始权重不能低于它：
+    // 学习记录里的旧权重（焉 1400 万）不该把词库权重（下来 1.12 亿）盖掉。
+    int64_t SystemWeightOf(const std::string& code, const std::string& word) const;
     // 预筛版比较：只用裸字段（码长/权重/词），不构造 Candidate。
     // 前缀扫描时上万行里只有前 N 个能进候选，先用它挡掉落选者。
     bool RawWins(size_t codeLen, int64_t weight, std::string_view word,

@@ -478,6 +478,20 @@ CapsLock 开 + `Ctrl+=` → 仍能进自定义词组；CapsLock 关 + `ab` → �
   这类一级字踢到末尾，与"一级汉字优先"冲突 —— 现在只对 1–3 码生效。
 - `panda-cli tier <字>` 可查某个字/词的 tier，便于调试。
 
+**四码排序第三次修订（用户：`ghgo` 要出「下来」，不要 `ghg` 已有的「焉」）**
+
+- `Rank4(c)`：`CandTier` 为一级汉字的，若该字是**一级简码**（`level1_`，一码可得的 25 个字）
+  仍记 0 档，否则并入"词"的 1 档；其余沿用 `CandTierRank`。
+- `BetterCand`：四码时**先比 `Rank4` 再比 `user`**。原来是"用户词永远最优先"，
+  用户词表里学出来的 `aaaa 恭恭敬敬`、`ghgo 焉 14000000` 会把一级简码字和常用词整体压下去。
+  调整后 `aaaa→工`、`trnt→我` 照旧，`ghgo→下来`（1.12 亿）排在 `焉`（2789 万）前。
+- `SystemWeightOf(code, word)`：查词库里同码同词的权重；`AddUserWord` 建条时取
+  `max(学习值, 词库值)`，避免用户词表里的旧学习权重（`ghgo 焉 14000000`）盖掉词库权重。
+- 踩过的坑：`MaybeReloadUserWords()` 会在首次按键与 `user.tsv` 变更时再调一次
+  `LoadUserWords`，而 `AddUserWord` 的"已存在"分支原来直接 `entries_[i].weight = weight;`
+  ——第二次加载把合并后的权重又抹回文件原值，表现为"CLI 里顺序对、输入法里还是错的"。
+  该分支现在同样取 `max(...)`。
+
 效果（`panda-cli lookup`，引擎真实顺序）：
 
 | 码 | 修改前 | 修改后 |
