@@ -2638,8 +2638,9 @@ bool CTextService::PyLookupFlipPage(ITfContext* pic, int delta) {
     PyLookupRefresh(pic, false);
     return true;
 }
-void CTextService::PyLookupEnd(ITfContext*) {
+void CTextService::PyLookupEnd(ITfContext* pic) {
     m_pyLookup = false;
+    if (pic && m_comp) CancelComposition(pic);   // 同上：上屏前必须先把组合串收掉
     m_pyTyped.clear();
     m_pyChars.clear();
     m_pyCodes.clear();
@@ -3833,7 +3834,7 @@ bool CTextService::WantsKey(UINT vk, LPARAM lp) {
         wchar_t buf[8] = { 0 };
         if (ToUnicode(vk, (UINT)lp, ks, buf, 8, 0) == 1 && buf[0] > 0x20 && buf[0] < 0x7F) {
             std::wstring out;
-            return m_punc.Map((char)buf[0], wubi::PuncMode::ChineseHalf, out);
+            return m_punc.Peek((char)buf[0], wubi::PuncMode::ChineseHalf, out);
         }
     }
     return false;
@@ -4034,6 +4035,10 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
             m_zPending = false;
             m_zItems.clear();
             m_candWnd.Hide();
+            // Z 列表开过一个空组合串；反查期间不再需要它。留着的话，选字时
+            // InsertTextAtSelection 插进的是"组合串内部"，很多宿主（微信等）会在
+            // 组合串结束的瞬间把它一起清掉 —— 表现就是"按 Z 打完拼音选了字却不显示"。
+            if (m_comp) CancelComposition(pic);
             m_pyLookup = true;
             m_pyTyped.assign(1, (char)((vk >= 'A' && vk <= 'Z') ? (vk - 'A' + 'a') : vk));
             PyLookupRefresh(pic);
@@ -4193,6 +4198,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
     const bool isDigitKey = (produced >= L'0' && produced <= L'9');
     const bool isCommaKey = (produced == L',');
     const bool isPeriodKey = (produced == L'.');
+    const bool isColonKey = (produced == L':');   // Shift+; —— 数字后跟冒号同样出半角
     LogLine(L"gate: vk=0x%02X produced=0x%04X pending=%d", vk, (unsigned)produced, (int)m_gate.pending);
 
     // 待定状态下按 Esc：取消该状态，并拦截 Esc（不发给应用）
@@ -4202,10 +4208,10 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
         return S_OK;
     }
     // 待定状态下按 , / . ：本次输出半角，随后回到正常（全角/中文标点）
-    if (!m_comp && m_gate.pending && (isCommaKey || isPeriodKey)) {
+    if (!m_comp && m_gate.pending && (isCommaKey || isPeriodKey || isColonKey)) {
         m_gate.TakeHalfWidth();
         LogLine(L"half-width punct: vk=0x%02X", vk);
-        CommitString(pic, isCommaKey ? L"," : L".");
+        CommitString(pic, isCommaKey ? L"," : (isPeriodKey ? L"." : L":"));
         *pfEaten = TRUE;
         return S_OK;
     }

@@ -231,12 +231,19 @@ public:
     bool Load(const std::wstring& path);
     // 返回 true 表示该键被标点表接管
     bool Map(char asciiKey, PuncMode mode, std::wstring& out);
-    void ResetToggle() { toggle_ = 0; }
+    // 只查询「这个键有没有映射」，绝不推进配对状态 —— WantsKey 探测用。
+    // 用 Map 来探测会把 toggle 提前翻一次，真正的输出就永远落在第二形态（右引号）。
+    bool Peek(char asciiKey, PuncMode mode, std::wstring& out) const;
+    // 清空"引号配对"状态（换应用/换文档时调）
+    void ResetToggle() { std::memset(toggle_, 0, sizeof(toggle_)); lastKey_ = -1; }
 private:
     struct Item { std::wstring first; std::wstring second; };  // 无二段时 second 为空
     struct Row { Item col[4]; };
     std::unordered_map<int, Row> rows_;
-    int toggle_ = 0;
+    // 配对状态必须按"键"记：原来只有一个全局 toggle_，按过 " 之后再按 ' 会出 ’（右单引号），
+    // 而且状态永不归零，表现为"引号永远出同一个方向"。
+    int toggle_[128] = { 0 };
+    int lastKey_ = -1;
     void BuildDefault();
 };
 

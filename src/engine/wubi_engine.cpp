@@ -1353,15 +1353,27 @@ bool Punctuation::Load(const std::wstring& path) {
     if (rows_.empty()) { BuildDefault(); return false; }
     return true;
 }
+bool Punctuation::Peek(char asciiKey, PuncMode mode, std::wstring& out) const {
+    auto it = rows_.find((int)(unsigned char)asciiKey);
+    if (it == rows_.end()) return false;
+    const Item& item = it->second.col[(int)mode];
+    if (item.first.empty()) return false;
+    out = item.first;      // 只报"能映射"，具体形态留给 Map 决定
+    return true;
+}
+
 bool Punctuation::Map(char asciiKey, PuncMode mode, std::wstring& out) {
     auto it = rows_.find((int)asciiKey);
     if (it == rows_.end()) return false;
     const Item& item = it->second.col[(int)mode];
     if (item.first.empty()) return false;
     if (!item.second.empty()) {
-        // 成对引号：第一次 -> first，第二次 -> second
-        out = (toggle_ == 0) ? item.first : item.second;
-        toggle_ ^= 1;
+        // 成对引号：第一次 -> first（“），第二次 -> second（”）
+        // 只有"连续按同一个键"才算配对；中间按了别的标点就重新开始。
+        const int idx = (unsigned char)asciiKey;
+        if (lastKey_ != idx) { std::memset(toggle_, 0, sizeof(toggle_)); lastKey_ = idx; }
+        out = (toggle_[idx] == 0) ? item.first : item.second;
+        toggle_[idx] ^= 1;
     } else {
         out = item.first;
     }
