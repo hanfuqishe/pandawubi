@@ -127,11 +127,7 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\panda-settings.exe"; Parameters: "/set CandCount=9"; StatusMsg: "写入初始配置…"; Flags: runhidden waituntilterminated; Check: not FileExists(ExpandConstant('{userappdata}\PandaWubi\config.ini'))
 ; DllRegisterServer 会把语言配置里的 IconFile 改成 DLL 路径、Description 改成 "Panda五笔"，
 ; 而输入指示器只认 .ico 文件 -> 装完语言栏没图标。这里在注册之后把这两项改回来。
-Filename: "{cmd}"; Parameters: "/c reg add ""HKLM\SOFTWARE\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v IconFile /t REG_SZ /d ""{localappdata}\PandaWubi\panda.ico"" /f"; Flags: runhidden waituntilterminated
-Filename: "{cmd}"; Parameters: "/c reg add ""HKLM\SOFTWARE\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v Description /t REG_SZ /d ""熊猫五笔"" /f"; Flags: runhidden waituntilterminated
-Filename: "{cmd}"; Parameters: "/c reg add ""HKCU\Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v IconFile /t REG_SZ /d ""{localappdata}\PandaWubi\panda.ico"" /f"; Flags: runhidden waituntilterminated
-Filename: "{cmd}"; Parameters: "/c reg add ""HKCU\Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v Description /t REG_SZ /d ""熊猫五笔"" /f"; Flags: runhidden waituntilterminated
-Filename: "{app}\panda-tray.exe"; StatusMsg: "启动托盘图标…"; Flags: nowait
+Filename: "{app}\panda-tray.exe"; StatusMsg: "启动托盘图标…"; Flags: nowait runasoriginaluser
 Filename: "{app}\panda-settings.exe"; Description: "打开设置"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallRun]
@@ -180,6 +176,15 @@ begin
     TryRegister(ExpandConstant('{sys}\regsvr32.exe'), ExpandConstant('{app}\panda_tsf.dll'), '64 位输入法注册失败');
     if IsWin64 then
       TryRegister(ExpandConstant('{syswow64}\regsvr32.exe'), ExpandConstant('{app}\panda_tsf32.dll'), '32 位输入法注册失败');
+    // DllRegisterServer 会把语言配置里的 IconFile 改成 DLL 路径、Description 改成 "Panda五笔"，
+    // 而输入指示器只认 .ico 文件 -> 注册完之后必须把这两项改回来（[Run] 里的 reg add 在这之前执行，
+    // 会被覆盖）。HKLM / HKCU 各写一份，保持和 DLL 运行时写的一致。
+    RegWriteStringValue(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\CTF\TIP\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}', 'IconFile', ExpandConstant('{localappdata}\PandaWubi\panda.ico'));
+    RegWriteStringValue(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\CTF\TIP\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}', 'Description', '熊猫五笔');
+    RegWriteDWordValue(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\CTF\TIP\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}', 'IconIndex', 0);
+    RegWriteStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\CTF\TIP\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}', 'IconFile', ExpandConstant('{localappdata}\PandaWubi\panda.ico'));
+    RegWriteStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\CTF\TIP\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}', 'Description', '熊猫五笔');
+    RegWriteDWordValue(HKEY_CURRENT_USER, 'Software\Microsoft\CTF\TIP\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}', 'IconIndex', 0);
     if RegErrors <> '' then
       MsgBox('输入法组件没能注册成功，多半是被安全软件/组策略拦了。' + #13#10 + RegErrors + #13#10 +
              '可以稍后右键"以管理员身份运行"安装程序再装一次，或手动执行：' + #13#10 +
