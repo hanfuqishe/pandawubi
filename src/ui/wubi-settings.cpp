@@ -71,7 +71,7 @@ static UINT DpiForMonitor(HMONITOR mon) {
 // 保存之后通知正在运行的输入法：把配置重读一遍（不用重启任何应用）
 static void NotifyReload() {
     const UINT msg = PandaReloadMessage();
-    const wchar_t* classes[] = { L"PandaWubiStatusBar", L"PandaWubiCandidateWnd" };
+    const wchar_t* classes[] = { L"PandaWubiStatusBar", L"PandaWubiCandidateWnd", L"PandaWubiTrayWnd" };
     for (const wchar_t* cls : classes) {
         HWND h = nullptr;
         while ((h = FindWindowExW(nullptr, h, cls, nullptr)) != nullptr) {

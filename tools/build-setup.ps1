@@ -23,7 +23,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { Get-Content "$env:TEMP\panda-setup-build.log" -Tail 20; throw 'build.bat 失败' }
     & cmd /c "`"$root\build-x86.bat`"" *> "$env:TEMP\panda-setup-buildx86.log"
     if ($LASTEXITCODE -ne 0) { Get-Content "$env:TEMP\panda-setup-buildx86.log" -Tail 20; throw 'build-x86.bat 失败' }
-    foreach ($f in @('panda_tsf.dll', 'x86\panda_tsf32.dll', 'panda-settings.exe', 'panda-phrase.exe')) {
+    foreach ($f in @('panda_tsf.dll', 'x86\panda_tsf32.dll', 'panda-settings.exe', 'panda-phrase.exe', 'panda-tray.exe')) {
         $src = Join-Path $root "build\$f"
         $dst = if ($f -like 'x86\*') { Join-Path $root "dist\panda_tsf32.dll" } else { Join-Path $root "dist\$f" }
         if (-not (Test-Path $src)) { throw "缺少构建产物 $src" }
@@ -44,6 +44,7 @@ $payload = [ordered]@{
     201 = @{ src = 'dist\panda_tsf32.dll';          dst = 'panda_tsf32.dll' }
     202 = @{ src = 'dist\panda-settings.exe';       dst = 'panda-settings.exe' }
     203 = @{ src = 'dist\panda-phrase.exe';         dst = 'panda-phrase.exe' }
+    213 = @{ src = 'dist\panda-tray.exe';           dst = 'panda-tray.exe' }
     204 = @{ src = 'dist\panda.ico';                dst = 'panda.ico' }
     205 = @{ src = 'dist\cat.ico';                  dst = 'cat.ico' }
     206 = @{ src = 'dist\dog.ico';                  dst = 'dog.ico' }
@@ -82,10 +83,10 @@ $readme = @"
   1) 在「设置 > 时间和语言 > 语言和区域 > 中文(简体) > 语言选项」里
      点「添加键盘」→「熊猫五笔」；
   2) 任意输入框按 Win+空格 切到熊猫五笔；
-  3) 悬浮栏上的齿轮可以打开设置窗口。
+  3) 托盘里的熊猫图标：右键可切中/英、简繁、主题、开设置窗口/关于/退出；左键双击开设置。
 
 常用
-  Ctrl+J         简繁切换       Ctrl+Shift+P   中文标点开关
+  Ctrl+J         简繁切换（可在设置里改）     单击 Shift   中/英切换
   Ctrl+=         加自定义词       Ctrl+Shift+=   自定义短语
   Z              最近上屏的 4 个词 + 版本号
   ;              便捷输入

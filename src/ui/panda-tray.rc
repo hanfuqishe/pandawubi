@@ -1,0 +1,2 @@
+// panda-tray.rc —— 托盘程序图标（缺主题 ico 时也至少能显示程序图标）
+1 ICON "..\\..\\dist\\panda.ico"

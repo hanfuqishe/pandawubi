@@ -3,9 +3,9 @@
 Windows 11 上的**自研 TSF 五笔输入法**（五笔86）。以 REA 对 QQ五笔输入法 2.4 的逆向分析为事实基础，
 目标是在 Win11 上提供稳定、手感接近 QQ五笔 的五笔输入，同时不复刻它的架构缺陷（IMM32、全局钩子、每进程 6.6 MB 引擎）。
 
-- 纯 TSF（`ITfTextInputProcessorEx` + 自绘候选窗/悬浮栏），无全局钩子、无网络、无剪贴板
+- 纯 TSF（`ITfTextInputProcessorEx` + 自绘候选窗），状态收进系统托盘，无全局钩子、无网络、无剪贴板
 - 词库 mmap 加载 0.1 ms，多进程共享物理页（TSV 模式约 75 ms / 29 MB）
-- 4 套主题（熊猫 / 狸花猫 / 中华田园犬 / 丹顶鹤）、悬浮状态栏、Z 键拼音反查五笔编码
+- 4 套主题（熊猫 / 狸花猫 / 中华田园犬 / 丹顶鹤）、托盘图标右键菜单、Z 键拼音反查五笔编码
 - 免安装也可用：`regsvr32` 两个 DLL 即可
 
 > **下载**：[最新安装包（GitHub Releases）](https://github.com/hanfuqishe/pandawubi/releases/latest)
@@ -76,9 +76,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\build-setup.ps1
 | `Ctrl+Shift+=` | 打开自定义短语窗口（编码 + 短语） |
 | `Z` + 字母 | **拼音反查**：打出拼音找汉字并显示五笔全码 |
 
-悬浮状态栏：**固定在屏幕右下角**（可拖动，位置记在 `config.ini` 的 `[Bar]`），左起图标、`中`/`英`、`简`/`繁`、`A`/`a`（CapsLock 指示，亮起即大写）、齿轮（设置）；右键菜单里有主题子菜单。
-只在**前台是本进程且有文档输入焦点**时显示，同一时刻只保留一个（多进程之间会互相让位）。
-它不再跟着光标跑 —— 候选窗只负责候选，状态栏只做角落里的指示灯。
+**托盘图标**（`panda-tray.exe`，开机自启）：不再有跟着前台飘来飘去的悬浮栏。
+右键托盘里的熊猫图标有：中文输入（勾）、简繁输出（勾）、主题子菜单、设置…、关于、退出；
+悬停提示显示当前中/英；左键双击打开设置。图标跟着 `config.ini` 里的主题走。
+`退出` 只关托盘图标：Shift、`Ctrl+J` 等热键照常可用；再运行一次 `panda-tray.exe` 图标就回来。
 
 ---
 
@@ -123,7 +124,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\build-setup.ps1
 | 中华田园犬 | 叼骨头的小狗 |
 | 丹顶鹤 | 晨雾荷塘（作为候选窗背景，左缘淡出到纯色） |
 
-主题在设置窗口或悬浮栏右键菜单里切换，立即生效并同步到其它进程。
+主题在设置窗口或托盘图标右键菜单里切换，立即生效并同步到其它进程。
 
 ---
 
@@ -196,7 +197,7 @@ DLL 在权限不足时**明确返回 `E_ACCESSDENIED`**，不会静默假成功�
 ```
 src/engine/     词库（TSV / 二进制 mmap）、组码状态机、标点矩阵、简繁、用户词
 src/tsf/        TSF 文本服务、候选窗、悬浮状态栏、资源（主题图/图标）
-src/ui/         设置窗口、自定义短语窗口
+src/ui/         设置窗口、自定义短语窗口、托盘图标（panda-tray）
 src/cli/        panda-cli（验证 harness）、tsf-selftest、tsf-host（按键注入测试）
 tools/          数据生成、验证、打包脚本
 data/           词库与数据文件（不进仓库）
@@ -227,7 +228,7 @@ cands: code=wqvb n=3 comp=...
 | 语言栏图标显示「简体」 | 指示器图标路径被删/移动，重装或把 4 个 `.ico` 放回 `%LOCALAPPDATA%\PandaWubi` |
 | 打不出字 | 看日志里 `dict load` 是否失败；源码版需要先生成 `data\qqwubi86.dict.tsv` |
 | 微信里单击 `Shift` 不切换 | 微信只转发字母/标点、连 `KeyUp` 都不给（日志里没有任何 `vk=0x10` 的 `OnKeyUp`），单击判定靠 20ms 轮询兜底。仍无效时先确认微信进程是在本次构建之后启动的（看日志 `build:` 时间） |
-| 状态栏跑到屏幕外面 | 拖动栏最左边的图标把它挪回来；位置存在 `config.ini` 的 `[Bar] X/Y`，删掉这两项就回默认的右下角 |
+| 托盘图标不见了 | 运行安装目录的 `panda-tray.exe` 让它回来；它随安装器写进 `HKLM\...\CurrentVersion\Run` 开机自启。`退出` 菜单只结束托盘进程，输入法本身不受影响 |
 | 上屏后第一次退格没反应 | 退格/删除**不声索**，删字交给应用；日志里 `backspace: undo learning (pass-through)` 说明只是记了账。组码中的退格仍由输入法删编码 |
 | 简/繁热键没反应 | 默认 `Ctrl+J`，可在 设置 → 热键 里改名（必须带 `Ctrl`/`Alt`/`Win`）；日志 `hotkey trad fired:` 说明收到了、`hotkey: bad value` 说明配置里的写法不合法（会退回 `Ctrl+J`） |
 

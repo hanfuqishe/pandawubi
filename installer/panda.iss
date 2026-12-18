@@ -73,6 +73,7 @@ Source: "{#MyRoot}\dist\panda_tsf.dll";        DestDir: "{app}"; Flags: ignoreve
 Source: "{#MyRoot}\dist\panda_tsf32.dll";      DestDir: "{app}"; Flags: ignoreversion overwritereadonly restartreplace
 Source: "{#MyRoot}\dist\panda-settings.exe";   DestDir: "{app}"; Flags: ignoreversion overwritereadonly
 Source: "{#MyRoot}\dist\panda-phrase.exe";     DestDir: "{app}"; Flags: ignoreversion overwritereadonly
+Source: "{#MyRoot}\dist\panda-tray.exe";       DestDir: "{app}"; Flags: ignoreversion overwritereadonly restartreplace
 Source: "{#MyRoot}\data\qqwubi86.dict.tsv"; DestDir: "{app}\data"; Flags: ignoreversion overwritereadonly
 ; 设置里的"词库"下拉框会用到这三份：dict-rime.bin（纯 Rime）/ dict-qq.bin（纯 QQ）/ qqwubi86.dict.tsv（合并）
 ; 少了它们，用户 config.ini 里的 DictFile 找不到就会退到合并码表，候选顺序跟着变
@@ -115,6 +116,9 @@ Root: HKCU; Subkey: "Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E
 Root: HKCU; Subkey: "Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}"; ValueType: dword;  ValueName: "IconIndex"; ValueData: "0"
 Root: HKCU; Subkey: "Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}"; ValueType: dword;  ValueName: "Enable"; ValueData: "1"
 
+; 托盘图标开机自启（输入法状态/菜单都在托盘里，没有悬浮栏了）
+Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PandaWubiTray"; ValueData: """{app}\panda-tray.exe"""; Flags: uninsdeletevalue
+
 [Run]
 ; 64 位和 32 位各注册一次；DllRegisterServer 写的是 HKLM 的 CLSID + CTF TIP
 ; 注册挪到 [Code] 的 CurStepChanged(ssPostInstall) 里做：Inno 的 [Run] 只看程序能否启动，
@@ -127,9 +131,11 @@ Filename: "{cmd}"; Parameters: "/c reg add ""HKLM\SOFTWARE\Microsoft\CTF\TIP\{{7
 Filename: "{cmd}"; Parameters: "/c reg add ""HKLM\SOFTWARE\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v Description /t REG_SZ /d ""熊猫五笔"" /f"; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c reg add ""HKCU\Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v IconFile /t REG_SZ /d ""{localappdata}\PandaWubi\panda.ico"" /f"; Flags: runhidden waituntilterminated
 Filename: "{cmd}"; Parameters: "/c reg add ""HKCU\Software\Microsoft\CTF\TIP\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A11}}\LanguageProfile\0x00000804\{{7F3B0C21-9D55-4F0E-B1C2-5A6D8E9F0A12}}"" /v Description /t REG_SZ /d ""熊猫五笔"" /f"; Flags: runhidden waituntilterminated
+Filename: "{app}\panda-tray.exe"; StatusMsg: "启动托盘图标…"; Flags: nowait
 Filename: "{app}\panda-settings.exe"; Description: "打开设置"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallRun]
+Filename: "{app}\panda-tray.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitTray"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/s /u ""{app}\panda_tsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregTsf64"
 Filename: "{syswow64}\regsvr32.exe"; Parameters: "/s /u ""{app}\panda_tsf32.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregTsf32"; Check: IsWin64
 
@@ -157,7 +163,18 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  TrayCode: Integer;
 begin
+  if CurStep = ssInstall then
+  begin
+    // 升级安装：先让旧托盘退出，否则 panda-tray.exe 正在运行、文件换不掉
+    if FileExists(ExpandConstant('{app}\panda-tray.exe')) then
+    begin
+      Exec(ExpandConstant('{app}\panda-tray.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, TrayCode);
+      Sleep(500);
+    end;
+  end;
   if CurStep = ssPostInstall then
   begin
     TryRegister(ExpandConstant('{sys}\regsvr32.exe'), ExpandConstant('{app}\panda_tsf.dll'), '64 位输入法注册失败');

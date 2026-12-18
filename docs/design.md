@@ -2263,6 +2263,38 @@ tf → 行 靠谱 行程 等 选择 选 告诉 造 行政
 - 视觉验证：`PrintWindow(hwnd, dc, 2)` 抓栏窗口（`CopyFromScreen` 在 150% 缩放下坐标对不上，
   全屏图上根本找不到这条 142×26 的小栏），得到 `bar-off.png`（`中 简 a ⚙`）与 `bar-on.png`（`中 简 A ⚙`）。
 
+## 二·五十一、去掉悬浮状态栏，改为托盘图标（2026-12-18）
+
+用户反馈（m05488）：「悬浮窗口飘来飘去很烦人，还是放到托盘里吧。做成托盘图标，提供一个右键菜单就可以了。」
+
+- **不再显示的悬浮栏**：`SharedBar().Show(true)` 的调用（`OnSetThreadFocus`、`ActivateEx`、`BarSync`）
+  全部去掉。`StatusBar` 窗口仍按原规则每进程创建一条（只作跨进程消息接收端，不 `Show`），
+  所以 `bar-singleton-test` 的三条"单实例 / 随前台显隐 / 可销毁"检查不变。
+- **新增 `src/ui/panda-tray.cpp` → `panda-tray.exe`**（约 400 行，单进程常驻）：
+  - 单实例互斥 `Local\PandaWubiTraySingleton`；`--quit` 向托盘窗口发 `WM_CLOSE`；
+  - 窗口类 `PandaWubiTrayWnd`，托盘回调 `WM_APP+1`，`NIM_ADD` 失败 2s 重试、`TaskbarCreated` 后重建；
+    图标优先 `%LOCALAPPDATA%\PandaWubi\<主题>.ico`，再退回 exe 目录 / 资源 / `IDI_APPLICATION`；
+  - 右键菜单（`TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY)`）：
+    `中文输入`（勾）、`简繁输出`（勾）、`主题 ▸`（4 项，当前项打勾）、`设置…`、`关于`、`退出`；
+    左键双击 = 打开设置；悬停提示「熊猫五笔 · 中文/英文」；
+  - 日志 `%LOCALAPPDATA%\PandaWubi\tray.log`（`state:` / `tray cmd:`）。
+- **跨进程协议**（`src/tsf/ipc.h`）：
+  - `PandaWubi.TrayCommand`：托盘 → 栏窗口（`wParam`：0 中/英、1 简/繁、100+n 主题）。
+    托盘记下最近一次 `TrayState` 里栏窗口的 pid，优先只发给它，找不到就发给所有栏窗口；
+    栏窗口在 `WndProc` 里转 `onClick_`（与旧栏点击同一个 `OnBarClick`），所以不需要在托盘里再实现一份状态机。
+  - `PandaWubi.TrayState`：`BarSync()` → 托盘（`wParam` bit0=english、bit1=trad、bit2..5=themeIdx，
+    `lParam`=栏窗口 HWND）；托盘据此更新勾选/提示。`BarSync()` 原先对栏的 `Show(true)`、`SetEnglish` 等
+    也保留（窗口隐藏但状态仍是活的）。
+  - `BroadcastSettingsReload` / 设置窗口 `NotifyReload` 的类名表加上 `PandaWubiTrayWnd`，主题/简繁改完托盘图标即时换。
+- **安装器**（`installer/panda.iss`）：`[Files]` 加 `panda-tray.exe`（`ignoreversion overwritereadonly restartreplace`）；
+  `HKLM\...\CurrentVersion\Run` 值 `PandaWubiTray` = `"{app}\panda-tray.exe"`（`uninsdeletevalue`）；
+  `[Run]` 安装完启动托盘（忽略退出码）；`[UninstallRun]` 卸载前 `--quit`；
+  升级时 `[Code] CurStepChanged(ssInstall)` 先 `--quit` 旧托盘再覆盖。
+- **文档**：`README.md` 改「托盘图标」说明、主题切换入口、目录结构、排障行；`docs/test-guide.md`
+  的悬浮栏两节改为候选窗 + 托盘图标两节；`tools/verify.ps1` 加 `panda-tray.exe 存在` 检查。
+- **验证**：`tools/verify.ps1` 121 PASS / 1 SKIP / 0 FAIL（其中状态栏三条仍 PASS）；
+  `build/regdev.ps1` + `build/test-tray.ps1` 手工验证过菜单命令和状态回报链路（见 b54）。
+
 ## 三、TSF 外壳（已实现，真机已验证工作）
 
 ```

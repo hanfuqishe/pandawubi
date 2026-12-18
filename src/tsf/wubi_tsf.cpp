@@ -1619,14 +1619,24 @@ static int ThemeIndex(const std::wstring& theme) {
     return 0;
 }
 
+// 把当前输入状态报给托盘图标（菜单打勾用）。托盘没在跑就算了，状态丢了也会在下次 BarSync 补上。
+static void NotifyTrayState(HWND barHwnd, bool english, bool trad, int themeIdx) {
+    const UINT msg = PandaTrayStateMessage();
+    const WPARAM state = (WPARAM)((english ? 1 : 0) | (trad ? 2 : 0) | ((themeIdx & 0xF) << 2));
+    HWND h = nullptr;
+    while ((h = FindWindowExW(nullptr, h, kTrayWndClass, nullptr)) != nullptr) {
+        PostMessageW(h, msg, state, (LPARAM)barHwnd);
+    }
+}
+
 void CTextService::BarSync() {
     if (g_barOwner != this) return;
     SharedBar().SetState(m_english, m_tradEnabled);
     SharedBar().SetIconFile(ThemeIconFile(m_settings.Theme));
     SharedBar().SetThemeIndex(ThemeIndex(m_settings.Theme));
-    // 固定角落常显：want_ 置真后由 Reconcile（500ms 自检）在前台时放出来，
-    // 位置用 config.ini 里的 [Bar] X/Y，没存过就落在屏幕右下角
-    SharedBar().Show(true);
+    // 悬浮栏已停用（停在托盘图标里），栏窗口只作为跨进程消息接收端存在（保持隐藏）。
+    // 同时把状态报给托盘，右键菜单里的「中文输入 / 简繁输出 / 主题」才能打对勾。
+    NotifyTrayState(SharedBar().Hwnd(), m_english, m_tradEnabled, ThemeIndex(m_settings.Theme));
 }
 
 void CTextService::OnBarClick(int idx) {
@@ -1675,7 +1685,6 @@ STDMETHODIMP CTextService::OnSetThreadFocus() {
         BarGuardScope guard;
         g_barOwner = this;
         BarSync();
-        SharedBar().Show(true);       // 固定角落常显（前台是本进程时）
         ShowIdleStatus(nullptr);      // 同步一次状态（现在只是刷新栏）
     }
     LogLine(L"OnSetThreadFocus: tid=%u visible=%d", m_tid, (int)SharedBar().Visible());
@@ -1838,7 +1847,6 @@ STDMETHODIMP CTextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD)
         }
         g_barOwner = this;
         BarSync();
-        SharedBar().Show(true);       // 固定角落常显（前台是本进程时）
         ShowIdleStatus(nullptr);      // 同步一次状态（现在只更新栏，不再贴光标）
     }
     LogLine(L"bar: users=%d owner=%p visible=%d", g_barUsers, (void*)this,
@@ -2346,7 +2354,7 @@ void CTextService::EnsureComposer() {
 // 通知本机所有输入法窗口重读配置（和设置窗口保存时做的事一样）
 static void BroadcastSettingsReload() {
     const UINT msg = PandaReloadMessage();
-    const wchar_t* classes[] = { L"PandaWubiStatusBar", L"PandaWubiCandidateWnd" };
+    const wchar_t* classes[] = { L"PandaWubiStatusBar", L"PandaWubiCandidateWnd", kTrayWndClass };
     for (const wchar_t* cls : classes) {
         HWND h = nullptr;
         while ((h = FindWindowExW(nullptr, h, cls, nullptr)) != nullptr) {

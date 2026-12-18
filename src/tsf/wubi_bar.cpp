@@ -456,6 +456,12 @@ LRESULT CALLBACK StatusBar::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    // 托盘图标右键菜单发来的命令：语义和原来栏上点击一致（0 中/英 1 简/繁 100+n 主题）
+    if (msg == PandaTrayCommandMessage()) {
+        if (self && self->onClick_) self->onClick_((int)wp);
+        return 0;
+    }
+
     // 别的进程的悬浮栏刚刚显示了：本进程的栏先让位（只隐藏，不动 want_，
     // 等本进程重新成为前台时它会自己再出来）
     if (msg == PandaBarYieldMessage()) {

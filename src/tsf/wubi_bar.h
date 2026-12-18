@@ -28,6 +28,7 @@ public:
     void HideNow();
     bool Visible() const { return hwnd_ && IsWindowVisible(hwnd_); }
     bool Wanted()  const { return want_; }
+    HWND Hwnd()    const { return hwnd_; }
 
     void SetState(bool english, bool trad);
     void SetCaps(bool on);                        // 大小写（CapsLock）指示
