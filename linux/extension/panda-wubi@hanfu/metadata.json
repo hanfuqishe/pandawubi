@@ -1,0 +1,8 @@
+{
+    "uuid": "panda-wubi@hanfu",
+    "name": "Panda Wubi",
+    "description": "在顶栏用熊猫五笔的状态图标（正常主题 / a / A / 繁）替代内置的“中”字输入源标签。",
+    "shell-version": ["46", "47", "48", "49", "50"],
+    "url": "https://github.com/hanfuqishe/pandawubi",
+    "version": 1
+}

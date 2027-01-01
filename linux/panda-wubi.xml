@@ -17,6 +17,7 @@
       <author>hanfuqishe</author>
       <icon>panda-wubi</icon>
       <layout>us</layout>
+      <symbol>中</symbol>
       <description>熊猫五笔（五笔86）</description>
     </engine>
   </engines>

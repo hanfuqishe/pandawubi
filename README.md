@@ -71,7 +71,7 @@ panda-wubi-tray &               # 托盘（Ubuntu 自带 appindicator 扩展）
 ```
 
 详细说明与已知差异见 [docs/linux.md](docs/linux.md)。Linux 测试脚本在 `linux/test/`（Xvfb + 独立 dbus/ibus 会话），核心词库测试：`python3 linux/tests/test_core.py`。
-注意：IBus 不会把纯 Shift 按键交给引擎，所以 Linux 版用 `Ctrl+Shift+E`（可改）切换中/英；X11 会话下候选窗为自绘主题窗，Wayland 会话下由 GNOME 绘制原生候选框。
+注意：IBus 不会把纯 Shift 按键交给引擎，所以 Linux 版用 `Ctrl+Shift+E`（可改）切换中/英；安装脚本会同时安装并启用 GNOME Shell 顶栏图标扩展（注销重登后生效，顶栏的「中」换成状态图标）；候选窗为自绘主题窗（Wayland 经 XWayland，失败时回退 GNOME 原生候选框）。
 
 ---
 

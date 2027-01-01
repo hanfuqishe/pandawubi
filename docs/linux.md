@@ -17,7 +17,8 @@ linux/
     panda_settings.py  GTK3 设置窗口（输入/外观/热键/词库/数据五个标签页）
     panda_phrase.py    自定义短语窗口（编码 + 短语，写入 user.tsv）
     panda_tray.py      托盘（Ayatana AppIndicator；状态图标：熊猫/a/A/繁；右键菜单）
-  icons/            托盘/应用图标（128px，蓝色主题底）
+  icons/            托盘/应用图标（128px，蓝色主题底；sizes/ 下为 16/24/32/48/64/128 多尺寸）
+  extension/panda-wubi@hanfu/  GNOME Shell 顶栏扩展（用状态图标替代输入源“中”字）
   themes/           4 套候选窗底图（panda/cat/dog/crane *_band.png）
   apps/             .desktop 文件
   panda-wubi.xml    IBus 组件定义
@@ -50,9 +51,14 @@ sudo sh linux/install.sh
 | `/usr/bin/panda-wubi-{settings,phrase,tray}` | 命令行入口 |
 | `/usr/share/applications/panda-wubi-*.desktop` | 桌面项 |
 | `/etc/xdg/autostart/panda-wubi-tray.desktop` | 登录自启动托盘 |
+| `/usr/share/gnome-shell/extensions/panda-wubi@hanfu/` | GNOME 顶栏状态图标扩展 |
+| `/usr/share/icons/hicolor/<sz>x<sz>/apps/panda-wubi-*.png` | 多尺寸状态图标（16–128） |
 
 安装后在 GNOME「设置 → 键盘 → 输入源」里添加「熊猫五笔」，或注销重登。如果 ibus-daemon 没加载到新组件，
-执行 `ibus restart` 后重新选择输入源。卸载：`sudo sh linux/uninstall.sh`（加 `--purge` 同时删除用户数据）。
+执行 `ibus restart` 后重新选择输入源。GNOME 顶栏输入源会显示“中”，安装脚本会同时安装并启用 GNOME Shell
+扩展 `panda-wubi@hanfu`（写入用户的 `enabled-extensions`）；GNOME Shell 只在启动时扫描扩展，注销重新登录后
+顶栏的“中”会换成状态图标（正常主题图标 / `a` 英文 / `A` CapsLock / `繁` 繁体，与托盘一致）。
+卸载：`sudo sh linux/uninstall.sh`（加 `--purge` 同时删除用户数据），卸载脚本也会移除该扩展和启用项。
 
 ## 功能对照
 
@@ -67,8 +73,8 @@ sudo sh linux/install.sh
 | Ctrl+J 简繁切换（配置可改），候选/拼音结果同步转繁体 | 支持 |
 | 英文补全（Shift+字母进入，空格选 1 号 + 空格、回车原样、1-9 选号、Backspace/Esc），提交即学习到 `eng_user.txt` | 支持；进入方式是 Shift+字母（与 Windows 相同） |
 | 会话学习词（连续单字自动拼 2–4 字词，4 码显示、选中入 user.tsv、退格撤销） | 支持 |
-| 托盘状态图标：蓝底主题熊猫 / a（英文）/ A（大写锁定）/ 繁（繁体） | 支持；CapsLock 轮询 Xkb；英文/繁体来自引擎 state.json 或右键菜单即时切换 |
-| 4 主题 + 候选窗底图、圆角、候选点击、右键菜单（中英/简繁/设置/短语/关于） | X11 会话使用自绘 GTK 候选窗（与 Windows 版外观一致）；Wayland 会话使用 GNOME 原生 IBus 候选框（无法任意定位自绘窗口） |
+| 托盘/顶栏状态图标：蓝底主题熊猫 / a（英文）/ A（大写锁定）/ 繁（繁体） | 支持；CapsLock 轮询 Xkb；英文/繁体来自引擎 state.json 或菜单即时切换；顶栏由 GNOME Shell 扩展 `panda-wubi@hanfu` 提供，需注销重登一次 |
+| 4 主题 + 候选窗底图、圆角、候选点击、右键菜单（中英/简繁/设置/短语/关于） | 自绘 GTK 候选窗（与 Windows 版外观一致）；Wayland 会话经 XWayland 显示自绘窗，无 X11 可用时回退 GNOME 原生 IBus 候选框 |
 | Shift 单击切换中/英 | **IBus 客户端不会把纯 Shift 按键事件交给引擎**，Linux 版用可配置快捷键 `Ctrl+Shift+E`（默认）+ 托盘「中文输入」/候选窗右键/托盘菜单替代；Windows 版行为不变 |
 | 设置窗口（输入/外观/热键/词库/数据） | GTK3 设置窗口：标签页、三个颜色选择、主题、字号、候选个数/竖排、热键录制、词库下拉、数据目录只读与打开、保存后热重载 |
 | 自定义短语窗口（编码+短语，Enter 保存/Esc 取消，写入 user.tsv） | 支持 |
@@ -97,12 +103,15 @@ python3 linux/tests/test_core.py
 `smoke.sh`（编码、Z 反查、便捷输入、原样记录、英文补全、标点门控、截图）、`parity.sh custom|native`
 （日期/时间/星期特殊码、简繁、Z 翻页、自定义词组、会话学习、引号切换、分号/数字边界、原生候选框路径）、
 `installed.sh`（已安装到 `/usr/lib/panda-wubi`、`/usr/share/ibus/component` 后的加载与数据定位）、
-`punct_test.sh`（繁体上屏转换、组码/拼音反查中标点自动上屏候选，含全角标点回归）。
+`punct_test.sh`（繁体上屏转换、组码/拼音反查中标点自动上屏候选，含全角标点回归）、
+`exttest.js`（`gjs -m linux/test/exttest.js` 用 mock 的 GNOME Shell 输入源指示器验证顶栏图标状态切换、
+主题、CapsLock 回退、输入源切换与卸载恢复）。
 脚本默认使用 `~/pw` 下的 `gtkapp.py` 测试窗口与临时用户目录，不触碰真实用户数据。
 
 ## 已知限制
 
-- 仅支持 X11/GNOME 的 IBus；Wayland 下候选窗由 GNOME Shell 绘制（不能做自绘主题窗），其余功能一致。
+- 仅支持 GNOME 的 IBus；Wayland 下自绘候选窗经 XWayland 显示（需要 X11 授权可用），否则退回 GNOME 原生候选框。
+- 顶栏状态图标依赖 GNOME Shell 扩展 `panda-wubi@hanfu`，扩展只在 Shell 启动时扫描，安装后需注销重登（或重启 Shell）。
 - 纯 Shift 单击切换中/英不可用（IBus 不在引擎侧派发 Shift 按下/抬起），改用 Ctrl+Shift+E、托盘菜单或候选窗右键。
 - 若系统缺少 `python3-gi-cairo`，引擎会自动退回 IBus 原生候选框并记录日志。
 - 安装包脚本面向 Debian/Ubuntu（使用 `apt` 安装依赖的建议命令）；其它发行版需自行保证依赖。

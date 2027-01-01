@@ -11,19 +11,16 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import sys
 import time
 import traceback
 
-if os.environ.get("XDG_SESSION_TYPE") == "x11" or os.environ.get("WUBI_X11_CANDIDATE") == "1":
-    os.environ.setdefault("GDK_BACKEND", "x11")
-
 import gi
 gi.require_version("IBus", "1.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, IBus
+from gi.repository import GLib, IBus
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_HERE)
@@ -110,7 +107,7 @@ def keyval_to_char(keyval: int) -> str:
     if 0x20 <= keyval <= 0x7E:
         return chr(keyval)
     try:
-        u = int(Gdk.keyval_to_unicode(keyval))
+        u = int(IBus.keyval_to_unicode(keyval))
     except Exception:
         return ""
     if u >= 0x20 and u != 0x7F:
@@ -198,6 +195,7 @@ class PandaEngine(IBus.EngineSimple):
         self._request_mtime = -1
         self._request_seq = -1
         self._last_check = 0.0
+        self._caps = False
 
         # 数据
         self.dictionary = Dictionary()
@@ -218,13 +216,53 @@ class PandaEngine(IBus.EngineSimple):
 
     # ---------------------------------------------------------- 初始化/加载
 
+    @staticmethod
+    def _prepare_x11_env():
+        """Wayland 会话下让自绘候选窗走 XWayland（GDK_BACKEND=x11）。"""
+        if os.environ.get("XDG_SESSION_TYPE") != "wayland":
+            return
+        os.environ.setdefault("GDK_BACKEND", "x11")
+        if not os.environ.get("DISPLAY") and os.path.exists("/tmp/.X11-unix/X0"):
+            os.environ["DISPLAY"] = ":0"
+        if not os.environ.get("XAUTHORITY"):
+            cands = []
+            xdg = os.environ.get("XDG_RUNTIME_DIR")
+            if xdg:
+                cands.extend(sorted(glob.glob(os.path.join(xdg, ".mutter-Xwaylandauth*"))))
+            cands.extend(sorted(glob.glob(os.path.expanduser("~/.mutter-Xwaylandauth*"))))
+            cands.append(os.path.expanduser("~/.Xauthority"))
+            for c in cands:
+                if os.path.isfile(c):
+                    os.environ["XAUTHORITY"] = c
+                    break
+
+    @staticmethod
+    def _x11_available() -> bool:
+        try:
+            import ctypes
+            lib = ctypes.CDLL("libX11.so.6")
+            lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            lib.XOpenDisplay.restype = ctypes.c_void_p
+            lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            dpy = lib.XOpenDisplay(None)
+            if not dpy:
+                return False
+            lib.XCloseDisplay(dpy)
+            return True
+        except Exception:
+            return False
+
     def _want_custom_window(self) -> bool:
         v = os.environ.get("WUBI_X11_CANDIDATE")
         if v == "1":
+            self._prepare_x11_env()
             return True
         if v == "0":
             return False
-        return os.environ.get("XDG_SESSION_TYPE") == "x11"
+        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            self._prepare_x11_env()
+            return self._x11_available()
+        return True
 
     def _load_all(self, first=False):
         self.settings = config.Settings().load()
@@ -360,6 +398,7 @@ class PandaEngine(IBus.EngineSimple):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"english": bool(self.english),
                            "trad": bool(self.trad_enabled),
+                           "caps": bool(self._caps),
                            "theme": self.settings.Theme,
                            "pid": os.getpid()}, f)
             os.replace(tmp, os.path.join(d, STATE_NAME))
@@ -392,6 +431,7 @@ class PandaEngine(IBus.EngineSimple):
 
     def _get_cw(self):
         if self._cw is None:
+            self._prepare_x11_env()
             from panda_wubi.candwin import CandidateWindow
             self._cw = CandidateWindow(on_pick=self._cw_pick, on_menu=self._cw_menu)
             self._cw_style()
@@ -738,7 +778,7 @@ class PandaEngine(IBus.EngineSimple):
     def _has_session_word_for_code(self, code):
         return any(sc == code for (sc, _sw) in self.session_words)
 
-    def _pick_session_candidate(self, display_idx):
+    def _pick_session_candidate(self, display_idx, suffix=""):
         normal_count = len(self.composer.candidates)
         if display_idx < normal_count:
             return False
@@ -763,7 +803,8 @@ class PandaEngine(IBus.EngineSimple):
             log("save user words failed: " + traceback.format_exc())
         del self.session_words[pick]
         self.composer.reset()
-        self._commit(self._conv_trad(word), remember=True, learn=True)
+        # suffix：标点自动上屏时与候选合并为一次 commit_text
+        self._commit(self._conv_trad(word) + suffix, remember=True, learn=True)
         return True
 
     def _append_user_word(self, code, word, weight):
@@ -1114,14 +1155,14 @@ class PandaEngine(IBus.EngineSimple):
         self._remember_recent(text)
         log("z pick idx=%d len=%d" % (idx, len(text)))
 
-    def _py_pick(self, idx):
+    def _py_pick(self, idx, suffix=""):
         if idx < 0 or idx >= len(self.py_chars):
             self._py_end()
             return
         ch = self.py_chars[idx]
         code = self.py_codes[idx]
         self._py_end()
-        self._commit(ch, remember=True, learn=False)
+        self._commit(ch + suffix, remember=True, learn=False)
         log("pinyin pick '%s' code=%s" % (ch, code))
 
     # ---------------------------------------------------------- 事件
@@ -1199,6 +1240,9 @@ class PandaEngine(IBus.EngineSimple):
         shift = bool(state & MOD_SHIFT)
         caps = bool(state & MOD_LOCK)
         super_ = bool(state & (MOD_MOD4 | MOD_SUPER))
+        if caps != self._caps:
+            self._caps = caps
+            self._write_state()
 
         # 纯修饰键：放行
         if keyval in (0xFFE1, 0xFFE2, 0xFFE3, 0xFFE4, 0xFFE5, 0xFFE6, 0xFFE7, 0xFFE8,
@@ -1413,13 +1457,15 @@ class PandaEngine(IBus.EngineSimple):
                 return True
             # 标点：先把当前页第 1 个候选上屏，再输出标点（与组码中一致）
             if produced and _is_punct_char(produced):
-                if self.py_chars:
-                    self._py_pick(0)
-                else:
-                    self._py_end()
                 ascii_p = 0x20 < ord(produced) < 0x7F
                 sym = self.punc.map(ord(produced[0])) if ascii_p else produced
-                self._commit(sym, remember=True, learn=True)
+                if self.py_chars:
+                    # 候选+标点合并成一次 commit_text
+                    self._py_pick(0, suffix=sym)
+                else:
+                    self._py_end()
+                    self._commit(sym, remember=True, learn=True)
+                log("punct auto-commit (pinyin) '%s'" % sym)
                 return True
             self._py_end()
 
@@ -1505,6 +1551,9 @@ class PandaEngine(IBus.EngineSimple):
     # ---------------------------------------------------------- 组码中
 
     def _process_composing(self, keyval, produced, shift):
+        if not is_ascii_letter(produced):
+            log("composing key: keyval=0x%X produced=%r shift=%d code=%s" % (
+                keyval, produced, 1 if shift else 0, self.composer.code))
         dead = (not self.composer.candidates and not self._has_session_word_for_code(self.composer.code)
                 and not self.dictionary.has_prefix(self.composer.code))
         if dead and keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter, IBus.KEY_ISO_Enter, IBus.KEY_space):
@@ -1567,16 +1616,28 @@ class PandaEngine(IBus.EngineSimple):
         # 其它符号（含全角/中文标点）：先把第 1 候选（或会话词）上屏，再输出该符号
         if produced and (0x20 < ord(produced) < 0x7F or _is_punct_char(produced)):
             ascii_p = 0x20 < ord(produced) < 0x7F
+            sym = self.punc.map(ord(produced[0])) if ascii_p else produced
+            code = self.composer.code
             if dead:
                 self.composer.reset()
                 self._hide_all()
-            elif not self.composer.candidates and self._pick_session_candidate(0):
-                pass
+            elif not self.composer.candidates:
+                if self._pick_session_candidate(0, suffix=sym):
+                    log("punct auto-commit: session + '%s' (code=%s)" % (sym, code))
+                    return True
+                self.composer.reset()
+                self._hide_all()
             else:
                 o = self.composer.select_best()
+                if o.act in (Outcome.COMMITTED, Outcome.COMMIT_THEN_CONTINUE) and o.commit:
+                    pre = self._conv_trad(o.commit)
+                    log("punct auto-commit: '%s' + '%s' (code=%s)" % (pre, sym, code))
+                    # 候选与标点合并为一次 commit_text：GNOME Wayland 下连续两次提交可能丢前一个
+                    self._commit(pre + sym, remember=True, learn=True)
+                    return True
                 self._handle_outcome(o)
-            sym = self.punc.map(ord(produced[0])) if ascii_p else produced
             self._commit(sym, remember=True, learn=True)
+            log("punct: '%s'" % sym)
             return True
         self.gate_pending = False
         return False
@@ -1604,6 +1665,7 @@ class PandaEngine(IBus.EngineSimple):
             if self.punc.peek(ord(produced[0])):
                 out = self.punc.map(ord(produced[0]))
                 self._commit(out, remember=True, learn=True)
+                log("punct: '%s'" % out)
                 return True
         # 编码首字母开始组码
         if is_ascii_letter(produced):
