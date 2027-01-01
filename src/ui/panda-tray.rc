@@ -1,2 +1,11 @@
 // panda-tray.rc —— 托盘程序图标（缺主题 ico 时也至少能显示程序图标）
 1 ICON "..\\..\\dist\\panda.ico"
+// 托盘状态图标（蓝底，和语言指示栏的黑白熊猫区分开）：
+// 2..5 = 正常（中文简体，按主题）熊猫/猫/狗/鹤；6 = 英文 a；7 = 大写锁定 A；8 = 繁体 繁
+2 ICON "..\\tsf\\tray_panda.ico"
+3 ICON "..\\tsf\\tray_cat.ico"
+4 ICON "..\\tsf\\tray_dog.ico"
+5 ICON "..\\tsf\\tray_crane.ico"
+6 ICON "..\\tsf\\tray_en.ico"
+7 ICON "..\\tsf\\tray_caps.ico"
+8 ICON "..\\tsf\\tray_trad.ico"

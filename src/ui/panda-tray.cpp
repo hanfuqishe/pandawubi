@@ -23,6 +23,7 @@ static const wchar_t* kAppName   = L"熊猫五笔";
 static const UINT WM_TRAY        = WM_APP + 1;
 static const UINT kTrayId        = 1;
 static const UINT kRetryTimer    = 1;
+static const UINT kCapsTimer     = 2;
 
 enum {
     IDM_EN       = 40001,
@@ -39,6 +40,7 @@ static HICON  g_icon = nullptr;
 static bool   g_iconAdded = false;
 static bool   g_english = false;   // false = 中文模式
 static bool   g_trad = false;
+static bool   g_caps = false;      // CapsLock 锁定大写
 static int    g_themeIdx = 0;
 static DWORD  g_targetPid = 0;     // 最近一次上报状态的输入法进程
 static UINT   g_taskbarCreated = 0;
@@ -71,10 +73,6 @@ static int ThemeIndexOf(const std::wstring& theme) {
     if (theme == L"crane") return 3;
     return 0;
 }
-static const wchar_t* ThemeFileOf(int idx) {
-    static const wchar_t* names[4] = { L"panda.ico", L"cat.ico", L"dog.ico", L"crane.ico" };
-    return names[idx >= 0 && idx < 4 ? idx : 0];
-}
 static const wchar_t* ThemeNameOf(int idx) {
     static const wchar_t* names[4] = { L"熊猫（默认）", L"狸花猫", L"中华田园犬", L"丹顶鹤" };
     return names[idx >= 0 && idx < 4 ? idx : 0];
@@ -94,31 +92,39 @@ static void ReloadFromConfig() {
     g_themeIdx = ThemeIndexOf(s.Theme);
 }
 
-// 图标：优先 %LOCALAPPDATA%\PandaWubi\<主题>.ico（输入指示器也认这里），退路是 exe 同目录
-static HICON LoadThemeIcon(int idx) {
+// 托盘状态图标（编译进 exe 的资源，见 panda-tray.rc）：
+//   2..5 = 正常（蓝底，按主题）；6 = 英文 a；7 = 大写锁定 A；8 = 繁体 繁
+// 正常态特意用蓝底，和语言指示栏那个黑白熊猫区分开。
+static bool CapsOn() {
+    // 低字节 bit0 是 CapsLock 的"锁定"状态；不能用 GetAsyncKeyState 的 bit0（那是"上次调用后按过"）
+    return (GetKeyState(VK_CAPITAL) & 1) != 0;
+}
+static int CurrentIconState() {
+    if (g_caps)    return 7;   // A
+    if (g_english) return 6;   // a
+    if (g_trad)    return 8;   // 繁
+    return 2 + (g_themeIdx & 3);
+}
+static HICON LoadStateIcon() {
     const int cx = GetSystemMetrics(SM_CXSMICON);
     const int cy = GetSystemMetrics(SM_CYSMICON);
-    const wchar_t* file = ThemeFileOf(idx);
-    std::wstring cand;
-    wchar_t base[MAX_PATH] = { 0 };
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, ARRAYSIZE(base)) > 0) {
-        cand = std::wstring(base) + L"\\PandaWubi\\" + file;
-    }
-    if (cand.empty() || GetFileAttributesW(cand.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        cand = ExeDir() + file;
-    }
-    if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        HICON h = (HICON)LoadImageW(nullptr, cand.c_str(), IMAGE_ICON, cx, cy, LR_LOADFROMFILE);
-        if (h) return h;
-    }
-    // 最后进退路：exe 内嵌图标（没有的话给系统默认图标）
-    HICON h = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, 0);
+    HICON h = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(CurrentIconState()), IMAGE_ICON, cx, cy, 0);
+    if (h) return h;
+    // 退路：exe 内嵌程序图标（没有的话给系统默认图标）
+    h = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, 0);
     if (h) return h;
     return LoadIconW(nullptr, IDI_APPLICATION);
 }
 
+static const wchar_t* StateText() {
+    if (g_caps)    return L"大写锁定";
+    if (g_english) return L"英文";
+    if (g_trad)    return L"繁体";
+    return L"中文（简体）";
+}
+
 static void FillTooltip(wchar_t* tip, size_t n) {
-    swprintf_s(tip, n, L"%ls · %ls", kAppName, g_english ? L"英文" : L"中文");
+    swprintf_s(tip, n, L"%ls · %ls", kAppName, StateText());
 }
 
 static void UpdateTray() {
@@ -135,7 +141,8 @@ static void UpdateTray() {
 
 static void RefreshIcon() {
     HICON old = g_icon;
-    g_icon = LoadThemeIcon(g_themeIdx);
+    g_icon = LoadStateIcon();
+    LogTray(L"icon state=%d hicon=%p", CurrentIconState(), (void*)g_icon);
     if (old) DestroyIcon(old);
     UpdateTray();
 }
@@ -251,27 +258,35 @@ static void ShowMenu() {
 
 static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == PandaTrayStateMessage()) {
+        const bool oldEnglish = g_english;
+        const bool oldTrad = g_trad;
+        const int oldTheme = g_themeIdx;
+        const bool oldCaps = g_caps;
         g_english = (wp & 1) != 0;
         g_trad = (wp & 2) != 0;
         const int t = (int)((wp >> 2) & 0xF);
-        const bool iconChanged = (t != g_themeIdx);
         g_themeIdx = t;
+        g_caps = CapsOn();
         if (lp && IsWindow((HWND)lp)) {
             DWORD pid = 0;
             GetWindowThreadProcessId((HWND)lp, &pid);
             if (pid) g_targetPid = pid;
         }
-        LogTray(L"state: en=%d trad=%d theme=%d pid=%lu", (int)g_english, (int)g_trad, t,
-                (unsigned long)g_targetPid);
+        const bool iconChanged = (g_english != oldEnglish) || (g_trad != oldTrad) ||
+                                 (g_themeIdx != oldTheme) || (g_caps != oldCaps);
+        LogTray(L"state: en=%d trad=%d theme=%d caps=%d pid=%lu", (int)g_english, (int)g_trad, t,
+                (int)g_caps, (unsigned long)g_targetPid);
         if (iconChanged) RefreshIcon();
         else UpdateTray();
         return 0;
     }
     if (msg == PandaReloadMessage()) {
         // 设置窗口保存了：刷新托盘自己的配置副本（图标/勾选）
+        const int oldState = CurrentIconState();
         const int oldTheme = g_themeIdx;
         ReloadFromConfig();
-        if (oldTheme != g_themeIdx) RefreshIcon();
+        g_caps = CapsOn();
+        if (oldState != CurrentIconState() || oldTheme != g_themeIdx) RefreshIcon();
         return 0;
     }
     if (msg == g_taskbarCreated) {
@@ -285,6 +300,13 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kRetryTimer) {
             KillTimer(hwnd, kRetryTimer);
             if (!g_iconAdded) AddTrayIcon();
+        } else if (wp == kCapsTimer) {
+            const bool caps = CapsOn();
+            if (caps != g_caps) {
+                g_caps = caps;
+                LogTray(L"caps=%d (poll)", (int)g_caps);
+                RefreshIcon();
+            }
         }
         return 0;
     case WM_TRAY:
@@ -354,8 +376,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     if (!g_hwnd) return 1;
 
     ReloadFromConfig();
-    g_icon = LoadThemeIcon(g_themeIdx);
+    g_caps = CapsOn();
+    g_icon = LoadStateIcon();
     AddTrayIcon();
+    SetTimer(g_hwnd, kCapsTimer, 300, nullptr);   // CapsLock 不经过输入法，托盘自己轮询
 
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {

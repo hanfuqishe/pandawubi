@@ -2295,6 +2295,25 @@ tf → 行 靠谱 行程 等 选择 选 告诉 造 行政
 - **验证**：`tools/verify.ps1` 121 PASS / 1 SKIP / 0 FAIL（其中状态栏三条仍 PASS）；
   `build/regdev.ps1` + `build/test-tray.ps1` 手工验证过菜单命令和状态回报链路（见 b54）。
 
+## 二·五十二、托盘图标按状态切换（2027-01-01）
+
+用户反馈（m06083）：Shift 进英文时托盘显示 `a`，Caps Lock 大写显示 `A`，繁体显示 `繁`；
+正常态显示蓝色背景的熊猫，和语言指示栏的黑白熊猫区分开。
+
+- **7 个状态图标编译进 `panda-tray.exe` 资源**（`src/ui/panda-tray.rc`，ID 2..8）：
+  2..5 = 正常态（蓝底圆角方块 + 熊猫/猫/狗/鹤，按主题），6 = 英文 `a`，7 = 大写锁定 `A`，8 = 繁体 `繁`；
+  蓝底渐变 `(40,132,245)→(21,94,200)`，白字/白图，16..128px 六帧。源文件在 `src/tsf/tray_{panda,cat,dog,crane,en,caps,trad}.ico`，
+  由 PIL 从 `dist/{panda,cat,dog,crane}.ico` 与 Segoe UI Bold / 微软雅黑 Bold 生成。
+- **图标选择**（`panda-tray.cpp`）：`CapsOn()` 读 `GetKeyState(VK_CAPITAL)&1`（不能用 `GetAsyncKeyState` 的 bit0，
+  那是"上次调用后按过"）；`CurrentIconState()` 优先级 `caps(A) > english(a) > trad(繁) > 正常(2+themeIdx)`；
+  `RefreshIcon()` 用 `LoadImageW(g_inst, MAKEINTRESOURCEW(state), IMAGE_ICON, SM_CXSMICON, SM_CYSMICON, 0)` 取资源，
+  `LoadImageW` 失败退 1（旧熊猫 ico）再退 `IDI_APPLICATION`；tooltip `StateText()` 同步状态。
+- **CapsLock 轮询**：CapsLock 不经过 TSF，托盘加 300ms 定时器 `kCapsTimer`，`CapsOn()` 变化才刷新图标/写日志；
+  状态消息与 `PandaReloadMessage` 处理里也会重读 CapsLock。
+- **验证**：`panda-tray.exe` 重编译后，用 Python `PostMessage(PandaWubi.TrayState)` 与 `keybd_event(VK_CAPITAL)`
+  实测 `a`/`A`/`繁`/蓝底熊猫均正确切图（`tray.log` 出现 `icon state=6/7/8/2`）；`GetAsyncKeyState` 的 bit0 试过，
+  会把 CapsLock 误判成"短暂按下"，已改回 `GetKeyState`。
+
 ## 三、TSF 外壳（已实现，真机已验证工作）
 
 ```
