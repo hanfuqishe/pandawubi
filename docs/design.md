@@ -2358,3 +2358,46 @@ DLL 已改为权限不足时返回 `E_ACCESSDENIED`，不再静默假成功。
 
 `data/*.tsv` 中的词表源自腾讯 QQ五笔 与 Rime 词库，仅供本地个人使用；
 若要公开发布，应替换为可再分发词库（Rime wubi86 为 Apache-2.0），仅保留引擎与规则。
+
+## 二·三十七·二十、候选的四项修正（2027-01）
+
+用户四条要求：①同一次候选窗里重复出现的候选（学习词与自造词/系统词重复）要过滤；
+②不常用的字只在全码显示，之前若出现空码就显示词组；③常见单字与词组同时命中时单字排前；
+④英文单词模式输入的英文自动加入学习列表。
+
+实现：
+
+1. **去重**
+   - 引擎统一走 `RankAndDedupe`：`LookupImpl` 在二进制模式下"前缀不在词库、只有用户词"
+     的早退分支原本只排序不去重，现改为 `CollectUserCandidates + RankAndDedupe`；
+   - `LookupExact` 的二进制分支并入 `buckets_` 里的用户词（原来只扫 `bin_`），
+     `AddSessionWord` 用它判"词库里已有"时才看得见用户词；
+   - TSF 侧 `RefreshCandidates` 追加会话词前先用 `unordered_set<wstring>` 与已显示候选比词，
+     重复的会话词不再追加；并新增 `m_candSessionWords` 记录实际显示的会话词，
+     `PickSessionCandidate` 按显示下标取词（不再按"同码遍历计数"对齐），避免去重后选错项。
+2. **不常用字只在全码显示**（`IsUncommonHidden`）
+   - 二级汉字与"其余"（GBK 扩展/生僻）在 `inputLen < 该字最长码` 时隐藏；
+     一级汉字不藏；
+   - `Lookup` 在 1–3 码时先只出单字并过滤，若无单字则放开词再过滤；
+     过滤后为空就返回空（不再把生僻字还回去），"空码显示词组"由放开词这一步承担；
+   - "该字最长码"来自 `BuildCharCodes` 新维护的 `shortCodeChars_`（码长 < 4 的单字），
+     TSV 模式只统计非用户词。
+3. **四码分档**（`Rank4` 重写）
+   - 0 一级简码（`level1_`，一码就能出） → 1 只能四码打出的一级汉字 →
+     2 词（含用户词/会话词） → 3 有更短码的一级汉字（`shortCodeChars_`） →
+     4 二级汉字 → 5 其余；
+   - 于是 `khuj` 蹭 在 中间 前、`tffh` 街 在 行走 前（规则③），
+     而 `ghgo` 的 焉 仍排在 下来 后（保留用户早先"ghg 已能出 焉，ghgo 让 下来 第一"的要求）。
+   - 注意 `BetterCand` 四码时仍先比 `Rank4` 再比 `user`。
+4. **英文自动学习**
+   - `EnglishDict::Learn()`：把词登记进用户学习表 `userKeys_`（即使内置词表里已有也记，
+     这样以后 `Suggest` 排在前面）；返回是否新登记；
+     `Load(append=true)` 的每行也记入 `userKeys_`，`Suggest` 排序键最前加 `user`；
+   - `EngCommit` 不再只在"没用候选"时才学习：上屏的英文词一律 `LearnEnglishWord`；
+   - `LearnEnglishWord` 长度下限 3 → 2（ID/IT 这类两字母词也学），用 `Learn` 判重；
+   - 新 CLI 子命令 `englearn` 验证：内置词 `help` 学习后 `Suggest(hel)` 首位为 `help`，
+     新词 `zzqxuser` 学习后能补全；`verify.ps1` 加 7 条检查（常见字在词前、短码让位、
+     生僻字隐藏/全码可见、重复去重、英文学习共 7 条），总数 122 → 129 全过。
+
+实测：`khuj → 蹭 中间 中意…`、`tffh → 街 行走 选址…`、`ghgo → 下来 焉…`、
+`tfk` 不含 鹄、`tfkg` 含 鹄且排在词后；`aaaa → 工`、`trnt → 我`、`pg → 定 写…` 不变。

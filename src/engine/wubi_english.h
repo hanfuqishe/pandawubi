@@ -1,6 +1,7 @@
 // wubi_english.h —— 英文单词补全（数据来自 QQ五笔 engcore.dat 的 NEPQ 词表）
 #pragma once
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace wubi {
@@ -26,9 +27,13 @@ public:
     // 用户词表（自动学习）：已经存在的词返回 false，没加进去（重复/非法）也返回 false
     bool   Has(const std::string& word) const;
     bool   Add(const std::string& word);
+    // 学习用：把词登记进用户词表（即使内置词表里已有该词也登记，用于"用过的词优先"）。
+    // 已经学习过返回 false；新登记成功返回 true。
+    bool   Learn(const std::string& word);
 
 private:
     std::vector<std::string> words_;   // 已按不区分大小写的字典序排好
+    std::unordered_set<std::string> userKeys_;   // 用户学习过的词的 lower key
 };
 
 } // namespace wubi

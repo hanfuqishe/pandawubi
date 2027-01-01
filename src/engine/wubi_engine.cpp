@@ -38,12 +38,14 @@ size_t Utf8CharLen(const std::string& s, size_t i) {
 void Dictionary::BuildCharCodes() const {
     charCodes_.clear();
     charCodes_.reserve(32768);
+    shortCodeChars_.clear();
     // 只收单字（一个 UTF-8 字符），并且保留码最长的那个（= 全码，而非简码）
     auto consider = [this](const std::string& word, const std::string& code) {
         if (word.empty() || code.empty()) return;
         if (Utf8CharLen(word, 0) != word.size()) return;   // 多字词不要
         auto it = charCodes_.find(word);
         if (it == charCodes_.end() || it->second.size() < code.size()) charCodes_[word] = code;
+        if (code.size() < 4) shortCodeChars_.insert(word);   // 1~3 码就能打出来的单字
     };
     if (bin_) {
         for (size_t i = 0; i < binCount_; ++i) {
@@ -51,7 +53,9 @@ void Dictionary::BuildCharCodes() const {
             consider(std::string(binBlob_ + r.wordOff, r.wordLen), std::string(r.code, r.codeLen));
         }
     } else {
-        for (const Entry& e : entries_) consider(e.word, e.code);
+        // 用户词（自学习/自造词）不参与"全码"判定：否则学一个四码用户词会把原本三码的字
+        // 的全码改判成四码，1~3 码时就被当成不常用的字藏起来了。
+        for (const Entry& e : entries_) if (!e.user) consider(e.word, e.code);
     }
     charCodesBuilt_ = true;
 }
@@ -136,6 +140,7 @@ void Dictionary::ResetState() {
     sorted_.clear();
     sortedDirty_ = true;
     charCodes_.clear();
+    shortCodeChars_.clear();
     charCodesBuilt_ = false;
     level1_.clear();
     level1Built_ = false;
@@ -256,13 +261,31 @@ std::vector<Candidate> Dictionary::LookupExact(std::string_view code) const {
     std::vector<Candidate> hits;
     if (bin_) {
         size_t lo = 0, hi = 0;
-        if (!BinRange(code, lo, hi)) return hits;
-        for (size_t i = lo; i < hi; ++i) {
-            const BinaryRec& r = bin_[i];
-            if (r.codeLen != code.size()) continue;
-            hits.push_back(Candidate{ std::string(binBlob_ + r.wordOff, r.wordLen),
-                                      std::string(code), r.weight, (r.flags & 1) != 0 });
+        if (BinRange(code, lo, hi)) {
+            for (size_t i = lo; i < hi; ++i) {
+                const BinaryRec& r = bin_[i];
+                if (r.codeLen != code.size()) continue;
+                hits.push_back(Candidate{ std::string(binBlob_ + r.wordOff, r.wordLen),
+                                          std::string(code), r.weight, (r.flags & 1) != 0 });
+            }
         }
+        // 用户词（学过的词/自造词/自定义短语）不在映射区，必须单独并入：
+        // 否则 AddSessionWord 用 LookupExact 判"词库里已有"时看不见用户词，
+        // 会话学习会和自定义词重复显示（用户反馈的重复候选项）。
+        auto uit = buckets_.find(std::string(code));
+        if (uit != buckets_.end()) {
+            for (uint32_t i : uit->second) {
+                const Entry& e = entries_[i];
+                if (e.code != code) continue;
+                hits.push_back(Candidate{ e.word, e.code, e.weight, e.user });
+            }
+        }
+        std::sort(hits.begin(), hits.end(), [](const Candidate& a, const Candidate& b) {
+            if (a.user != b.user) return a.user;
+            if (a.weight != b.weight) return a.weight > b.weight;
+            return a.word < b.word;
+        });
+        stats_.exactHits = hits.size();
         return hits;
     }
     auto it = buckets_.find(std::string(code));
@@ -294,15 +317,27 @@ std::vector<Candidate> Dictionary::Lookup(std::string_view input, size_t maxCand
     std::lock_guard<std::recursive_mutex> g(mu_);
     // 规则：不足四码不出词；但如果"只出单字"一个候选都没有（例如 xky 只匹配到 强度 这类词），
     // 就放开词再查一次 —— 否则用户看着空列表，其实只剩词可选。
+    // 1~3 码时只出不常用的字（二级汉字/其余）是噪声：它们只能在全码时出现，
+    // 之前若这一段"空码"，就落下去出词组（用户规则 2）。
     if (input.size() < 4) {
+        auto stripUncommon = [this, input](std::vector<Candidate>& v) {
+            v.erase(std::remove_if(v.begin(), v.end(), [this, input](const Candidate& c) {
+                return IsUncommonHidden(c, input.size());
+            }), v.end());
+        };
         auto charsOnly = LookupImpl(input, maxCandidates, /*allowWords=*/false);
+        stripUncommon(charsOnly);
         // 只有"真的出了单字"才认定这条路径足够；否则放开词再查一遍。
         // 不能用 !empty()：charsOnly 里可能只有一个"码刚好相同"的自造词/短语（例如 dz→地址），
         // 那样系统里同前缀的字就永远不出（xky 那类回归的根）。
         for (const auto& c : charsOnly) {
             if (Utf8CharCount(c.word) == 1) return charsOnly;
         }
-        return LookupImpl(input, maxCandidates, /*allowWords=*/true);
+        auto all = LookupImpl(input, maxCandidates, /*allowWords=*/true);
+        stripUncommon(all);
+        // 不常用字只在全码时显示：即使最后只剩它们，也不在 1~3 码时露出来
+        // （用户规则 2：空码时宁可显示词组，生僻字留给第四码）。
+        return all;
     }
     return LookupImpl(input, maxCandidates, /*allowWords=*/true);
 }
@@ -320,10 +355,11 @@ std::vector<Candidate> Dictionary::LookupImpl(std::string_view input, size_t max
             // 但用户词可能在：不能直接返回空，否则自定义短语永远打不出来。
             stats_.exactHits = 0;
             stats_.prefixHits = 0;
-            CollectUserCandidates(input, out, allowWords);
-            std::sort(out.begin(), out.end(), [this, &input](const Candidate& a, const Candidate& b) {
-                return BetterCand(a, b, input.size());
-            });
+            std::vector<Candidate> merged;
+            CollectUserCandidates(input, merged, allowWords);
+            // 走统一收尾：按词去重（同一个词可能既是自定义短语又是学习来的用户词）
+            // 并应用与系统词库相同的排序/简码规则。
+            RankAndDedupe(input, maxCandidates, merged, out);
             return out;
         }
         std::vector<Candidate> exact;
@@ -1037,18 +1073,35 @@ static int CandTierRank(int tier) {
     }
 }
 
-// 四码时一级汉字不再无条件优先，而是并入"词"的档位按权重比。
-// 理由：这类字在 1~3 码时就能打出来（ghg 就能出 焉），四码再让它压住同码的词，
-// 等于白费第四码——用户要的是 ghgo 先出 下来。aaaa->工、trnt->我 靠权重（1.12 亿/1.19 亿）照样在前。
+// 四码候选的档位（数字越小越前）：
+//   0 一级简码   1 只能四码打出的一级汉字   2 词（含用户词/会话词）
+//   3 有更短码的一级汉字（如 ghg 就能出的 焉）  4 二级汉字   5 其余
+// 用户规则 3：常见单字与词组同时命中时，单字排前面（如 khuj 的 蹭 要在 中间 前）。
+// 但用户之前也要求：ghg 已能出的 焉 不抢 ghgo 的 下来 —— 所以"有更短码"的一级汉字仍在词后。
 int Dictionary::Rank4(const Candidate& c) const {
-    const int r = CandTierRank(CandTier(c.word));
-    if (r != 0) return r;
+    const int tier = CandTier(c.word);
+    if (tier == 2) return 2;                    // 词（含用户词、会话词）
+    if (tier == 1) return 4;                    // 二级汉字
+    if (tier != 0) return 5;                    // 其余（生僻）
     // 一级**简码**（一码就能打出来的 25 个字：工/我/的/一…）仍然排最前：
     // 它们在四码里的同码组中就是最高频的字（aaaa->工、trnt->我），
     // 若跟词一起按权重比，会被用户词表里权重被学习到天花板的词（恭恭敬敬）压下去。
     EnsureLevel1();
     if (level1_.find(c.word) != level1_.end()) return 0;
-    return 1;   // 其余一级汉字并入"词"档：ghg 已能出的 焉 不再压住 ghgo 的 下来
+    if (!charCodesBuilt_) BuildCharCodes();
+    if (shortCodeChars_.find(c.word) != shortCodeChars_.end()) return 3;   // 1~3 码已能打出：让位给词
+    return 1;   // 只能四码打出的一级汉字：排在词前面
+}
+
+// 不常用的字（二级汉字与其余）只在全码（该字最长码）时才显示。
+bool Dictionary::IsUncommonHidden(const Candidate& c, size_t inputLen) const {
+    if (inputLen >= 4) return false;
+    if (Utf8CharCount(c.word) != 1) return false;
+    if (CandTier(c.word) == 0) return false;   // 常用字不藏
+    if (!charCodesBuilt_) BuildCharCodes();
+    auto it = charCodes_.find(c.word);
+    if (it == charCodes_.end()) return false;
+    return inputLen < it->second.size();   // 还没打到全码
 }
 
 // 词库里同一个 code+word 的权重。用户词的初始权重取 max(学习值, 词库值)：
@@ -1381,4 +1434,3 @@ bool Punctuation::Map(char asciiKey, PuncMode mode, std::wstring& out) {
 }
 
 } // namespace wubi
-

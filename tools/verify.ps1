@@ -191,6 +191,23 @@ $out = & $cli $dict lookup ghgo 2>&1 | Out-String
 Check '四码：简码字让位' ($out -match 'candidate\(s\): 下来\[ghgo') 'ghg 已能打出 焉，ghgo 首候选应为 下来（焉 降到词后）'
 $out = & $cli $dict lookup trnt 2>&1 | Out-String
 Check '四码：高频简码字不让位' ($out -match 'candidate\(s\): 我\[trnt') '我 虽有一级简码 q，权重 1.19 亿仍压过 特性(7590 万)'
+"— 四需求回归（2027-01）—"
+$out = & $cli $dict lookup khuj 2>&1 | Out-String
+Check '常见字在词前 khuj' ($out -match 'candidate\(s\): 蹭\[khuj') '常见字 蹭 与词 中间 同命中时排前'
+$out = & $cli $dict lookup tffh 2>&1 | Out-String
+Check '常见字在词前 tffh' ($out -match 'candidate\(s\): 街\[tffh') '常见字 街 排在 行走 前'
+$out = & $cli $dict lookup yfjh 2>&1 | Out-String
+Check '有短码的常见字让位' ($out -match 'candidate\(s\): 应声虫\[yfjh') '讲 有 yfj 短码，yfjh 让词 应声虫 在前'
+$out = & $cli $dict lookup tfk 2>&1 | Out-String
+Check '不常用字 3 码隐藏' ($out -notmatch '鹄') '二级字 鹄 只在 tfkg 全码显示'
+$out = & $cli $dict lookup tfkg 2>&1 | Out-String
+Check '不常用字全码可见' ($out -match '鹄\[tfkg') 'tfkg 里 鹄 出现（在词后）'
+$uDup = Join-Path $ws 'build\user-dup.tsv'
+Set-Content -Path $uDup -Value "khuj`t蹭`t30000000" -Encoding UTF8
+$out = & $cli $dict usertest $uDup khuj 8 2>&1 | Out-String
+Check '重复候选项去重' (([regex]::Matches($out, '蹭')).Count -eq 1) '用户词与系统词同词同码只出一个'
+$out = & $cli $dict englearn 2>&1 | Out-String
+Check '英文学习 englearn' ($out -match 'englearn: PASS') '内置词与新词都能学习并排到第一位'
 "— 简繁转换 —"
 $out = & $cli $dict trad '汉语汉字简化龙' 2>&1 | Out-String
 Check 'trad' ($out -match '漢語漢字簡化龍') '汉语汉字简化龙 -> 漢語漢字簡化龍'

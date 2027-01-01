@@ -19,6 +19,7 @@
 #include <olectl.h>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <algorithm>
 #include <deque>
 #include <functional>
@@ -1419,6 +1420,7 @@ private:
     wchar_t         m_lastChar2 = 0;    // 再往前一个
     wchar_t         m_lastChar3 = 0;    // 再往前一个（拼 4 字词用）
     size_t          m_candSessionStart = 0;   // display 里从这一项起是会话词
+    std::vector<SessionWord> m_candSessionWords;   // 本次候选窗里实际显示的会话词（与 display 对齐）
     std::vector<std::wstring> m_lastLearned;  // 最近一次上屏学到的词（退格时撤销）
     #define m_eng g_eng
     std::wstring    m_engTyped;                // 英文补全已输入的字母（保留实际大小写）
@@ -3030,12 +3032,13 @@ void CTextService::EngType(ITfContext* pic, wchar_t ch) {
     EngUpdate(pic);
 }
 
-// 英文单词自动学习：用户打出来、词表里没有的串，落地到 <数据目录>\eng_user.txt，
-// 下次就能补全。只收"看起来像词"的串：纯字母（允许 - '），长度 3..32。
+// 英文单词自动学习：单词补全模式下上屏的英文（不论有没有用候选）都登记到
+// <数据目录>\eng_user.txt，下次补全时优先出现。只收"看起来像词"的串：
+// 纯字母（允许 - '），长度 2..32（两字母的 ID / IT 也学）。
 void CTextService::LearnEnglishWord(const std::wstring& w, bool hadTrailingSpace) {
     std::wstring s = w;
     if (hadTrailingSpace && !s.empty() && s.back() == L' ') s.pop_back();
-    if (s.size() < 3 || s.size() > 32) return;
+    if (s.size() < 2 || s.size() > 32) return;
     for (wchar_t c : s) {
         if (!((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c == L'-' || c == L'\'')) return;
     }
@@ -3046,8 +3049,7 @@ void CTextService::LearnEnglishWord(const std::wstring& w, bool hadTrailingSpace
         word.resize((size_t)n);
         WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &word[0], n, nullptr, nullptr);
     }
-    if (word.empty() || g_eng.Has(word)) return;
-    if (!g_eng.Add(word)) return;
+    if (word.empty() || !g_eng.Learn(word)) return;
 
     const std::wstring path = wubi::GetDataDir() + L"\\eng_user.txt";
     CreateDirectoryW(wubi::GetDataDir().c_str(), nullptr);
@@ -3077,8 +3079,8 @@ void CTextService::EngCommit(ITfContext* pic, int idx, bool withSpace) {
     CommitString(pic, out);
     ShowIdleStatus(pic);   // 英文单词上屏后回到中文：把状态条摆回来（补全期间轮询是关掉的）
     LogLine(L"eng commit idx=%d len=%zu out=%s", idx, out.size(), out.c_str());
-    // 学一个"词表里没有的英文串"（idx<0 表示没有候选、原样上屏那条路径）
-    if (!usedCandidate) LearnEnglishWord(out, withSpace);   // 词表里没有 -> 学下来
+    // 用过的英文词（候选或原样上屏）都自动加入学习列表
+    LearnEnglishWord(out, withSpace);
 }
 
 void CTextService::EngCancel(ITfContext* pic) {
@@ -3651,25 +3653,27 @@ bool CTextService::HasSessionWordForCode(const std::string& code) const {
 bool CTextService::PickSessionCandidate(ITfContext* pic, int displayIdx) {
     const int normalCount = (int)m_composer.Candidates().size();
     if (displayIdx < normalCount) return false;
-    const std::string code = m_composer.Code();
-    int seen = 0;
+    const size_t shown = (size_t)(displayIdx - normalCount);
+    if (shown >= m_candSessionWords.size()) return false;
+    const std::string code = m_candSessionWords[shown].code;
+    const std::wstring word = m_candSessionWords[shown].word;
+    if (code != m_composer.Code()) return false;
+    size_t pick = m_sessionWords.size();
     for (size_t i = 0; i < m_sessionWords.size(); ++i) {
-        if (m_sessionWords[i].code != code) continue;
-        if (seen++ != displayIdx - normalCount) continue;
-        const std::wstring word = m_sessionWords[i].word;
-        const std::string w8 = W2U8(word);
-        // 用户真选了它 -> 正式记入用户词库（和自造词同一套存储）
-        g_dict.Get().AddUserWord(code, w8, 0x7FFFFFFF);
-        const bool saved = g_dict.Get().SaveUserWords(GetUserWordsPath());
-        m_sessionWords.erase(m_sessionWords.begin() + (std::ptrdiff_t)i);
-        if (m_comp) CancelComposition(pic);
-        CommitString(pic, word);
-        RememberRecentCommit(word);
-        m_candWnd.Hide();
-        LogLine(L"session word committed: %s (code=%hs saved=%d)", word.c_str(), code.c_str(), (int)saved);
-        return true;
+        if (m_sessionWords[i].code == code && m_sessionWords[i].word == word) { pick = i; break; }
     }
-    return false;
+    if (pick >= m_sessionWords.size()) return false;
+    const std::string w8 = W2U8(word);
+    // 用户真选了它 -> 正式记入用户词库（和自造词同一套存储）
+    g_dict.Get().AddUserWord(code, w8, 0x7FFFFFFF);
+    const bool saved = g_dict.Get().SaveUserWords(GetUserWordsPath());
+    m_sessionWords.erase(m_sessionWords.begin() + (std::ptrdiff_t)pick);
+    if (m_comp) CancelComposition(pic);
+    CommitString(pic, word);
+    RememberRecentCommit(word);
+    m_candWnd.Hide();
+    LogLine(L"session word committed: %s (code=%hs saved=%d)", word.c_str(), code.c_str(), (int)saved);
+    return true;
 }
 
 void CTextService::RefreshCandidates(ITfContext* pic) {
@@ -3693,14 +3697,20 @@ void CTextService::RefreshCandidates(ITfContext* pic) {
     }
     // 会话级自动学的词：码相同才出现，而且**排在最后**，不影响正常候选顺序
     m_candSessionStart = display.size();
+    m_candSessionWords.clear();
     {
         const std::string cc = m_composer.Code();
+        // 已经在显示列表里的词不再追加：会话学习与用户自造词/已学词重复时
+        // 候选窗里会出现两个一模一样的候选（用户反馈的重复项）。
+        std::unordered_set<std::wstring> shownWords(display.begin(), display.end());
         for (const auto& sw : m_sessionWords) {
             if (sw.code != cc) continue;
             std::wstring w = sw.word;
             if (m_tradEnabled && m_trad.Loaded()) w = m_trad.ToTraditional(w);
+            if (!shownWords.insert(w).second) continue;
             display.push_back(w);
             m_candPinned.push_back(0);
+            m_candSessionWords.push_back(sw);
         }
     }
     {

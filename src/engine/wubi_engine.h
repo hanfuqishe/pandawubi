@@ -109,6 +109,9 @@ private:
     mutable std::recursive_mutex mu_;   // 递归：内部方法之间会互相调用
     mutable std::unordered_map<std::string, std::string> charCodes_;
     mutable bool charCodesBuilt_ = false;
+    // 有"更短码"（1~3 码）的单字：四码时这些常见字让位给词组（ghg 已能出 焉，ghgo 先出 下来），
+    // 而没有短码的一级汉字（如 蹭/街/猫）四码时排在词前面。
+    mutable std::unordered_set<std::string> shortCodeChars_;
 
     std::vector<Entry> entries_;
     std::unordered_map<std::string, std::vector<uint32_t>> buckets_;  // 完全匹配
@@ -120,10 +123,12 @@ private:
     mutable bool level1Built_ = false;
     // inputLen = 当前输入的码长：1..3（简码）只出单字；4 码（全码）按 一级字/二级字/词/其余 排序
     bool BetterCand(const Candidate& a, const Candidate& b, size_t inputLen = 4) const;
-    // 四码时的档位：词/一级汉字同档(1)，二级 2，其余 3。
-    // 一级汉字不再无条件压过词——它多半在 1~3 码就能打出来（用户：ghg 已出「焉」，
-    // ghgo 要让「下来」排第一），同档之后按权重比。
+    // 四码时的档位（数字越小越前）：
+    //   0 一级简码 · 1 只能四码打出的一级汉字 · 2 词 · 3 有更短码的一级汉字 · 4 二级汉字 · 5 其余
+    // 用户规则：常见单字与词组同时命中时单字在前；但「ghg 已能出的 焉」这类字不抢 ghgo 的 下来。
     int Rank4(const Candidate& c) const;
+    // 不常用的字（二级汉字/其余）只在全码（最长码）时才显示；1~3 码时隐藏。
+    bool IsUncommonHidden(const Candidate& c, size_t inputLen) const;
     // 词库里同一个 code+word 的权重（没有则返回 0）。用户词的初始权重不能低于它：
     // 学习记录里的旧权重（焉 1400 万）不该把词库权重（下来 1.12 亿）盖掉。
     int64_t SystemWeightOf(const std::string& code, const std::string& word) const;

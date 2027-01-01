@@ -86,7 +86,7 @@ long long EnglishDict::Load(const std::wstring& path, bool append) {
     // 先开文件再动词表：文件不存在时返回 -1 且保留原来的词表（老代码先 clear 再开，
     // 一旦第二个词表缺失就把第一份也清空了）。
     if (_wfopen_s(&fp, path.c_str(), L"rb") != 0 || !fp) return -1;
-    if (!append) words_.clear();
+    if (!append) { words_.clear(); userKeys_.clear(); }
     const size_t before = words_.size();
 
     std::string line;
@@ -99,7 +99,10 @@ long long EnglishDict::Load(const std::wstring& path, bool append) {
         for (char c : s) {
             if (!std::isalpha((unsigned char)c) && c != '\'' && c != '-') { ok = false; break; }
         }
-        if (ok) words_.push_back(std::move(s));
+        if (ok) {
+            if (append) userKeys_.insert(LowerAscii(s));   // 这份文件是用户学习表
+            words_.push_back(std::move(s));
+        }
     }
     fclose(fp);
 
@@ -149,6 +152,20 @@ bool EnglishDict::Add(const std::string& word) {
     words_.insert(it, word);
     return true;
 }
+// 学习：登记进用户表（即使内置词表已有该词也要记，这样它以后能排到前面）。
+bool EnglishDict::Learn(const std::string& word) {
+    if (word.size() < 2 || word.size() > 40) return false;
+    for (char c : word) {
+        if (!std::isalpha((unsigned char)c) && c != '\'' && c != '-') return false;
+    }
+    const std::string key = LowerAscii(word);
+    if (!userKeys_.insert(key).second) return false;   // 学习过了
+    // 内置词表里已有该词就不用再插一遍 words_（大小写保持原词表写法）
+    auto it = std::lower_bound(words_.begin(), words_.end(), key,
+        [](const std::string& w, const std::string& k) { return LowerAscii(w) < k; });
+    if (it == words_.end() || LowerAscii(*it) != key) words_.insert(it, word);
+    return true;
+}
 std::vector<std::string> EnglishDict::Suggest(const std::string& prefix, size_t limit) const {
     std::vector<std::string> out;
     if (prefix.empty() || words_.empty() || limit == 0) return out;
@@ -169,6 +186,7 @@ std::vector<std::string> EnglishDict::Suggest(const std::string& prefix, size_t 
         size_t len;
         bool   common;
         bool   allLower;      // 原词就是全小写（词表里既有 word 又有 Word 时优先小的）
+        bool   user;          // 用户学习过的词（优先）
     };
     std::vector<Hit> hits;
     hits.reserve(256);
@@ -176,11 +194,13 @@ std::vector<std::string> EnglishDict::Suggest(const std::string& prefix, size_t 
         std::string key = LowerAscii(words_[i]);
         if (key.size() < p.size() || key.compare(0, p.size(), p) != 0) break;
         const bool lower = (key == words_[i]);
-        hits.push_back({ &words_[i], std::move(key), 0, false, lower });
+        hits.push_back({ &words_[i], std::move(key), 0, false, lower, false });
         hits.back().len    = hits.back().key.size();
         hits.back().common = IsCommon(hits.back().key);   // key 已小写，直接查表
+        hits.back().user   = userKeys_.count(hits.back().key) != 0;
     }
     std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        if (a.user != b.user)     return a.user;
         if (a.common != b.common) return a.common;
         if (a.len != b.len)       return a.len < b.len;
         const int c = a.key.compare(b.key);

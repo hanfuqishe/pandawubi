@@ -383,6 +383,34 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("engsuggest: %s\n", bad == 0 ? "PASS" : "FAIL");
         return bad == 0 ? 0 : 1;
     }
+    if (cmd == "englearn") {
+        // 单词模式自动学习：内置词表里已有的词也要能登记进用户学习表并排到前面
+        wubi::EnglishDict eng;
+        const std::wstring listPath = (argc > 3) ? std::wstring(argv[3]) : std::wstring(L"data\\eng_words.txt");
+        if (eng.Load(listPath) <= 0) { std::printf("englearn: FAIL (can't load %ls)\n", listPath.c_str()); return 1; }
+        int bad = 0;
+        const std::string probe = "help";
+        // help 在内置常用词表里理应在 hello 前？通常 help/hello 都在；学习后必须首位就是 help
+        const bool firstLearn = eng.Learn(probe);
+        const bool secondLearn = eng.Learn(probe);
+        const auto got = eng.Suggest("hel", 9);
+        const bool top = !got.empty() && got[0] == probe;
+        const bool ok = firstLearn && !secondLearn && top;
+        std::printf("  %s learn(help)=%d learn2(help)=%d top=%s\n", ok ? "PASS" : "FAIL",
+                    (int)firstLearn, (int)secondLearn, got.empty() ? "(none)" : got[0].c_str());
+        if (!ok) ++bad;
+        // 新词（不在内置表里）也要登记后能被补全
+        const std::string novel = "zzqxuser";
+        const bool a = eng.Learn(novel);
+        const auto g2 = eng.Suggest("zzqx", 5);
+        const bool b = !g2.empty() && g2[0] == novel;
+        const bool ok2 = a && b;
+        std::printf("  %s learn-new=%d suggest=%s\n", ok2 ? "PASS" : "FAIL", (int)a,
+                    g2.empty() ? "(none)" : g2[0].c_str());
+        if (!ok2) ++bad;
+        std::printf("englearn: %s\n", bad == 0 ? "PASS" : "FAIL");
+        return bad == 0 ? 0 : 1;
+    }
     if (cmd == "pintest") {
         // 候选记号：只有"人工强制指定"（weight 达到 kPinnedWeight）才算锁定，
         // 词频自学习（普通权重）不加记号。
