@@ -625,6 +625,12 @@ class PandaEngine(IBus.EngineSimple):
 
     # ---------------------------------------------------------- 提交/记忆
 
+    def _conv_trad(self, text):
+        """候选词上屏按当前简/繁设置转换（与 Windows 版 CommitText 一致）。"""
+        if text and self.trad_enabled and self.trad.loaded:
+            return self.trad.to_traditional(text)
+        return text
+
     def _commit(self, text, remember=True, learn=True):
         if not text:
             return
@@ -757,7 +763,7 @@ class PandaEngine(IBus.EngineSimple):
             log("save user words failed: " + traceback.format_exc())
         del self.session_words[pick]
         self.composer.reset()
-        self._commit(word, remember=True, learn=True)
+        self._commit(self._conv_trad(word), remember=True, learn=True)
         return True
 
     def _append_user_word(self, code, word, weight):
@@ -1017,10 +1023,10 @@ class PandaEngine(IBus.EngineSimple):
         if o.act == Outcome.UPDATED:
             self._show_composition()
         elif o.act == Outcome.COMMITTED:
-            self._commit(o.commit, remember=True, learn=True)
+            self._commit(self._conv_trad(o.commit), remember=True, learn=True)
             self._hide_all()
         elif o.act == Outcome.COMMIT_THEN_CONTINUE:
-            self._commit(o.commit, remember=True, learn=True)
+            self._commit(self._conv_trad(o.commit), remember=True, learn=True)
             self._show_composition()
         elif o.act == Outcome.CANCELLED:
             self.composer.reset()
@@ -1405,6 +1411,16 @@ class PandaEngine(IBus.EngineSimple):
             if produced and produced.isdigit() and produced in "123456789":
                 self._py_pick(int(produced) - 1)
                 return True
+            # 标点：先把当前页第 1 个候选上屏，再输出标点（与组码中一致）
+            if produced and _is_punct_char(produced):
+                if self.py_chars:
+                    self._py_pick(0)
+                else:
+                    self._py_end()
+                ascii_p = 0x20 < ord(produced) < 0x7F
+                sym = self.punc.map(ord(produced[0])) if ascii_p else produced
+                self._commit(sym, remember=True, learn=True)
+                return True
             self._py_end()
 
         # 分号便捷输入
@@ -1548,15 +1564,18 @@ class PandaEngine(IBus.EngineSimple):
             o = self.composer.backspace()
             self._handle_outcome(o)
             return True
-        # 其它符号：先把第 1 候选上屏，再输出该符号（中文标点）
-        if produced and 0x20 < ord(produced) < 0x7F:
+        # 其它符号（含全角/中文标点）：先把第 1 候选（或会话词）上屏，再输出该符号
+        if produced and (0x20 < ord(produced) < 0x7F or _is_punct_char(produced)):
+            ascii_p = 0x20 < ord(produced) < 0x7F
             if dead:
                 self.composer.reset()
                 self._hide_all()
+            elif not self.composer.candidates and self._pick_session_candidate(0):
+                pass
             else:
                 o = self.composer.select_best()
                 self._handle_outcome(o)
-            sym = self.punc.map(ord(produced[0]))
+            sym = self.punc.map(ord(produced[0])) if ascii_p else produced
             self._commit(sym, remember=True, learn=True)
             return True
         self.gate_pending = False

@@ -96,7 +96,8 @@ python3 linux/tests/test_core.py
 在无显示器的 Ubuntu 上用 Xvfb + 最小 GTK 窗口做端到端测试（`linux/test/` 下的脚本）：
 `smoke.sh`（编码、Z 反查、便捷输入、原样记录、英文补全、标点门控、截图）、`parity.sh custom|native`
 （日期/时间/星期特殊码、简繁、Z 翻页、自定义词组、会话学习、引号切换、分号/数字边界、原生候选框路径）、
-`installed.sh`（已安装到 `/usr/lib/panda-wubi`、`/usr/share/ibus/component` 后的加载与数据定位）。
+`installed.sh`（已安装到 `/usr/lib/panda-wubi`、`/usr/share/ibus/component` 后的加载与数据定位）、
+`punct_test.sh`（繁体上屏转换、组码/拼音反查中标点自动上屏候选，含全角标点回归）。
 脚本默认使用 `~/pw` 下的 `gtkapp.py` 测试窗口与临时用户目录，不触碰真实用户数据。
 
 ## 已知限制
