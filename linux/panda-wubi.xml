@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>org.freedesktop.IBus.PandaWubi</name>
+  <description>PandaWubi</description>
+  <version>1.1.4</version>
+  <license>MIT</license>
+  <author>hanfuqishe</author>
+  <homepage>https://github.com/hanfuqishe/pandawubi</homepage>
+  <exec>/usr/bin/python3 /usr/lib/panda-wubi/panda_wubi/engine.py --ibus</exec>
+  <textdomain>pandawubi</textdomain>
+  <engines>
+    <engine>
+      <name>panda</name>
+      <longname>熊猫五笔</longname>
+      <language>zh_CN</language>
+      <license>MIT</license>
+      <author>hanfuqishe</author>
+      <icon>panda-wubi</icon>
+      <layout>us</layout>
+      <description>熊猫五笔（五笔86）</description>
+    </engine>
+  </engines>
+</component>

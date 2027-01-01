@@ -42,3 +42,7 @@ Thumbs.db
 desktop.ini
 .memsearch/
 
+
+# Python
+__pycache__/
+*.pyc

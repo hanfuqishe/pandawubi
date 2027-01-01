@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=熊猫五笔自定义短语
+Name[en]=PandaWubi Phrase
+Comment=向熊猫五笔添加自定义词组
+Exec=panda-wubi-phrase
+Icon=panda-wubi
+Terminal=false
+Categories=Utility;
+NoDisplay=true
+StartupNotify=true

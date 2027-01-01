@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=熊猫五笔托盘
+Name[en]=PandaWubi Tray
+Comment=熊猫五笔状态与快捷菜单
+Exec=panda-wubi-tray
+Icon=panda-wubi
+Terminal=false
+Categories=Utility;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=2
+OnlyShowIn=GNOME;

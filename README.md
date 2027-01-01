@@ -1,6 +1,6 @@
 # 熊猫五笔 · PandaWubi
 
-Windows 11 上的**自研 TSF 五笔输入法**（五笔86）。以 REA 对 QQ五笔输入法 2.4 的逆向分析为事实基础，
+Windows 11 上的**自研 TSF 五笔输入法**（五笔86），同时提供 **Ubuntu（IBus）** 版本。以 REA 对 QQ五笔输入法 2.4 的逆向分析为事实基础，
 目标是在 Win11 上提供稳定、手感接近 QQ五笔 的五笔输入，同时不复刻它的架构缺陷（IMM32、全局钩子、每进程 6.6 MB 引擎）。
 
 - 纯 TSF（`ITfTextInputProcessorEx` + 自绘候选窗），状态收进系统托盘，无全局钩子、无网络、无剪贴板
@@ -10,6 +10,7 @@ Windows 11 上的**自研 TSF 五笔输入法**（五笔86）。以 REA 对 QQ�
 
 > **下载**：[最新安装包（GitHub Releases）](https://github.com/hanfuqishe/pandawubi/releases/latest)
 > · 直接下载 [PandaWubi-Setup-1.1.4.exe](https://github.com/hanfuqishe/pandawubi/releases/download/v1.1.4/PandaWubi-Setup-1.1.4.exe)（8.3 MB）
+> · Linux 版：`linux/install.sh`（IBus 引擎 + GTK 设置/短语/托盘，见下文「Linux（Ubuntu）版」）
 
 ---
 
@@ -56,6 +57,21 @@ powershell -ExecutionPolicy Bypass -File .\tools\build-setup.ps1
 ```
 
 需要 **Inno Setup 6**（`C:\Program Files (x86)\Inno Setup 6\ISCC.exe`）。
+
+### 方式三：Linux（Ubuntu）版
+
+在 Ubuntu 上以 IBus 引擎运行，词库、排序规则、Z 拼音反查、分号便捷输入、原样记录、标点、简繁、会话学习词、英文补全、自定义词组与 Windows 版共用同一套 `data/` 数据文件。`data/` 里的大文件不随仓库分发（见 [data/README.md](data/README.md)），请先按该文生成，或把 Windows 版 `data/` 下的 `dict-rime.bin`、`qqwubi86.dict.tsv`、`pinyin.tsv`、`punc.ini`、`simp2trad.dat`、`eng_words.txt` 复制过来：
+
+```bash
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 ibus
+sudo sh linux/install.sh        # 安装到 /usr/lib/panda-wubi、/usr/share/panda-wubi、IBus 组件
+# 然后在 设置 → 键盘 → 输入源 里添加「熊猫五笔」（或注销重登）
+panda-wubi-settings             # 设置窗口
+panda-wubi-tray &               # 托盘（Ubuntu 自带 appindicator 扩展）
+```
+
+详细说明与已知差异见 [docs/linux.md](docs/linux.md)。Linux 测试脚本在 `linux/test/`（Xvfb + 独立 dbus/ibus 会话），核心词库测试：`python3 linux/tests/test_core.py`。
+注意：IBus 不会把纯 Shift 按键交给引擎，所以 Linux 版用 `Ctrl+Shift+E`（可改）切换中/英；X11 会话下候选窗为自绘主题窗，Wayland 会话下由 GNOME 绘制原生候选框。
 
 ---
 

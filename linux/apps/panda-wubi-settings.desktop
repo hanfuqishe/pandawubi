@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=熊猫五笔设置
+Name[en]=PandaWubi Settings
+Comment=配置熊猫五笔输入法
+Exec=panda-wubi-settings
+Icon=panda-wubi
+Terminal=false
+Categories=Utility;
+StartupNotify=true
