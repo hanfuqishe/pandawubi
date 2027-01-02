@@ -197,6 +197,8 @@ class PandaEngine(IBus.EngineSimple):
         self._request_seq = -1
         self._last_check = 0.0
         self._caps = False
+        self._shift_down = False
+        self._shift_used = False
 
         # 数据
         self.dictionary = Dictionary()
@@ -210,6 +212,7 @@ class PandaEngine(IBus.EngineSimple):
         self.trad_enabled = bool(self.settings.TradChinese)
         self._write_state()
         GLib.timeout_add(400, self._tick)
+        log("engine file: %s" % os.path.abspath(__file__))
         log("engine init: data=%s dict=%s entries=%d userWords=%d" % (
             config.data_dir(), self.settings.DictFile,
             len(self.dictionary.bin_records or self.dictionary.entries),
@@ -1240,15 +1243,30 @@ class PandaEngine(IBus.EngineSimple):
 
     def do_process_key_event(self, keyval, keycode, state):
         try:
+            keyval = int(keyval)
             st = int(state)
             if st & MOD_RELEASE:
+                if keyval in (0xFFE1, 0xFFE2):
+                    self._on_shift_release()
                 return False
-            return self.process_key(int(keyval), int(keycode), st)
+            return self.process_key(keyval, int(keycode), st)
         except Exception:
             log("key error: " + traceback.format_exc())
             return False
 
     # ---------------------------------------------------------- 主按键处理
+
+    def _on_shift_press(self):
+        # 单击 Shift（按下期间没按别的键）→ 切中/英；左右等价，双 Shift 只切一次
+        self._shift_down = True
+        self._shift_used = False
+
+    def _on_shift_release(self):
+        if self._shift_down and not self._shift_used:
+            self._toggle_english()
+            log("shift tap -> english=%d" % int(self.english))
+        self._shift_down = False
+        self._shift_used = False
 
     def process_key(self, keyval, keycode, state) -> bool:
         if not self._enabled:
@@ -1263,8 +1281,14 @@ class PandaEngine(IBus.EngineSimple):
             self._caps = caps
             self._write_state()
 
+        if keyval in (0xFFE1, 0xFFE2):
+            self._on_shift_press()
+            return False
+        if self._shift_down:
+            self._shift_used = True
+
         # 纯修饰键：放行
-        if keyval in (0xFFE1, 0xFFE2, 0xFFE3, 0xFFE4, 0xFFE5, 0xFFE6, 0xFFE7, 0xFFE8,
+        if keyval in (0xFFE3, 0xFFE4, 0xFFE5, 0xFFE6, 0xFFE7, 0xFFE8,
                       0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC, 0xFFED, 0xFFEE, 0xFF7F, 0xFE03):
             return False
 
