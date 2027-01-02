@@ -1369,9 +1369,12 @@ private:
     void    ApplyInputAttribute(TfEditCookie ec, ITfRange* pRange);
     HRESULT UpdateCompositionText(ITfContext* pic);
     HRESULT CommitText(ITfContext* pic, const std::wstring& text,
-                       const std::string& learnCode = std::string(), bool resetComposer = true);
+                       const std::string& learnCode = std::string(), bool resetComposer = true,
+                       const std::wstring& suffix = std::wstring());
     void    EnsureComposer();
     HRESULT CommitString(ITfContext* pic, const std::wstring& text, bool remember = true);
+    HRESULT CommitComposition(ITfContext* pic, const std::wstring& text, bool remember = true);
+    void    BeginEngTyping(ITfContext* pic, wchar_t ch);
     void    LoadDataOnce();
     HRESULT CancelComposition(ITfContext* pic);
     void    RefreshCandidates(ITfContext* pic);
@@ -2251,12 +2254,15 @@ HRESULT CTextService::CommitString(ITfContext* pic, const std::wstring& text, bo
 }
 
 HRESULT CTextService::CommitText(ITfContext* pic, const std::wstring& textIn,
-                                 const std::string& learnCode, bool resetComposer) {
-    LogLine(L"CommitText: comp=%p textlen=%zu text=%s", (void*)m_comp, textIn.size(), textIn.c_str());
+                                 const std::string& learnCode, bool resetComposer,
+                                 const std::wstring& suffix) {
+    LogLine(L"CommitText: comp=%p textlen=%zu suffix=%zu text=%s",
+            (void*)m_comp, textIn.size(), suffix.size(), textIn.c_str());
     if (!m_comp) return E_FAIL;
     std::wstring w = textIn;
     LoadDataOnce();
     if (m_tradEnabled && m_trad.Loaded()) w = m_trad.ToTraditional(w);
+    std::wstring full = w + suffix;
 
     // 词频自学习：记住这次实际选中的「码 -> 词」，下次同码时它会提前
     {
@@ -2282,11 +2288,11 @@ HRESULT CTextService::CommitText(ITfContext* pic, const std::wstring& textIn,
     }
 
     CTextService* self = this;
-    HRESULT hr = DoEdit(pic, [self, &w](TfEditCookie ec) -> HRESULT {
+    HRESULT hr = DoEdit(pic, [self, &full](TfEditCookie ec) -> HRESULT {
         ITfRange* pRange = nullptr;
         HRESULT hr2 = self->m_comp->GetRange(&pRange);
         if (FAILED(hr2) || !pRange) return E_FAIL;
-        hr2 = pRange->SetText(ec, 0, w.c_str(), (LONG)w.size());
+        hr2 = pRange->SetText(ec, 0, full.c_str(), (LONG)full.size());
         if (SUCCEEDED(hr2)) {
             ITfRange* pEnd = nullptr;
             if (SUCCEEDED(pRange->Clone(&pEnd)) && pEnd) {
@@ -2306,11 +2312,54 @@ HRESULT CTextService::CommitText(ITfContext* pic, const std::wstring& textIn,
 
     if (SUCCEEDED(hr)) RememberRecentCommit(w);   // 记住最近几次上屏（Z 键候选）
     if (SUCCEEDED(hr)) RememberCommitted(w);             // 供"自定义词组"用 ← 回取
+    if (SUCCEEDED(hr) && !suffix.empty()) RememberCommitted(suffix);   // 标点：不进素材且切断素材
     if (SUCCEEDED(hr)) NoteCommittedForLearning(w);        // 连续单字 -> 会话级自动学词
     if (resetComposer) m_composer.Reset();
     m_candWnd.Hide();
     if (m_comp) { m_comp->Release(); m_comp = nullptr; }
     ShowIdleStatus(nullptr);   // 上屏完回到"只显示状态"的小窗
+    return hr;
+}
+
+// 关键：部分宿主（Word）在同一个按键处理过程里只接受**一次**同步编辑会话，
+// 第二次 RequestEditSession(TF_ES_SYNC) 直接返回 TF_E_SYNCHRONOUS（0x80040208），
+// 回调根本不会执行。以前"先 CancelComposition 清掉空组合串、再 CommitString 插字"
+// 是两次会话，Word 里就表现为"选了英文补全候选，一个字都没上屏"（日志：
+// DoEdit: done hr=0x00000000 session=0x80040208 / CommitString failed hr=0x80040208）。
+// 这里把"替换组合串文本 → 光标收尾 → 结束组合串"合进一次编辑会话；没有组合串时退化成 CommitString。
+HRESULT CTextService::CommitComposition(ITfContext* pic, const std::wstring& text, bool remember) {
+    if (!m_comp) return CommitString(pic, text, remember);
+    if (text.empty()) return S_OK;
+    CTextService* self = this;
+    HRESULT hr = DoEdit(pic, [self, &text](TfEditCookie ec) -> HRESULT {
+        ITfRange* pRange = nullptr;
+        HRESULT hr2 = self->m_comp->GetRange(&pRange);
+        if (FAILED(hr2) || !pRange) return E_FAIL;
+        hr2 = pRange->SetText(ec, 0, text.c_str(), (LONG)text.size());
+        if (SUCCEEDED(hr2)) {
+            ITfRange* pEnd = nullptr;
+            if (SUCCEEDED(pRange->Clone(&pEnd)) && pEnd) {
+                pEnd->Collapse(ec, TF_ANCHOR_END);
+                TF_SELECTION sel = {};
+                sel.range = pEnd;
+                sel.style.ase = TF_AE_NONE;
+                sel.style.fInterimChar = FALSE;
+                self->m_context->SetSelection(ec, 1, &sel);
+                pEnd->Release();
+            }
+            hr2 = self->m_comp->EndComposition(ec);
+        }
+        pRange->Release();
+        return hr2;
+    });
+    m_composer.Reset();
+    m_candWnd.Hide();
+    if (m_comp) { m_comp->Release(); m_comp = nullptr; }
+    if (SUCCEEDED(hr) && remember) {
+        RememberCommitted(text);        // 供"自定义词组"用 ← 回取
+        RememberRecentCommit(text);     // 供 Z 键候选用
+    }
+    if (FAILED(hr)) LogLine(L"CommitComposition failed hr=0x%08lX len=%zu", (unsigned long)hr, text.size());
     return hr;
 }
 
@@ -3032,6 +3081,24 @@ void CTextService::EngType(ITfContext* pic, wchar_t ch) {
     EngUpdate(pic);
 }
 
+// 进入英文单词补全。如果当前已有组合串（中文组码 / 便捷输入的数字 / Z 列表），
+// 直接复用它（EngUpdate 会把组合串文本改成英文缓冲），不要 CancelComposition + StartComposition：
+// Word 在同一按键里只接受一次同步编辑会话，两次会返回 TF_E_SYNCHRONOUS。
+void CTextService::BeginEngTyping(ITfContext* pic, wchar_t ch) {
+    m_composer.Reset();
+    PyLookupEnd(nullptr);
+    m_zPending = false;
+    m_zItems.clear();
+    m_quickMode = false;
+    m_letterLabels = false;
+    m_quickDigits.clear();
+    m_quickForms.clear();
+    m_rawMode = false;
+    m_rawText.clear();
+    m_engActive = true;
+    EngType(pic, ch);
+}
+
 // 英文单词自动学习：单词补全模式下上屏的英文（不论有没有用候选）都登记到
 // <数据目录>\eng_user.txt，下次补全时优先出现。只收"看起来像词"的串：
 // 纯字母（允许 - '），长度 2..32（两字母的 ID / IT 也学）。
@@ -3072,11 +3139,12 @@ void CTextService::EngCommit(ITfContext* pic, int idx, bool withSpace) {
 
     m_engTyped.clear();
     m_engActive = false;   // 上屏后回到中文模式
-    if (m_comp) CancelComposition(pic);
     m_candWnd.SetCode(std::wstring());   // 清掉顶部小框，别让下次复用时残留
     m_candWnd.Hide();
     if (withSpace) out += L' ';
-    CommitString(pic, out);
+    // 一次编辑会话完成"组合串换成英文词 + 结束组合串"：Word 里 CancelComposition 之后
+    // 再 CommitString 会被 TF_E_SYNCHRONOUS 拒绝，导致选了英文候选一个字都不上屏
+    CommitComposition(pic, out);
     ShowIdleStatus(pic);   // 英文单词上屏后回到中文：把状态条摆回来（补全期间轮询是关掉的）
     LogLine(L"eng commit idx=%d len=%zu out=%s", idx, out.size(), out.c_str());
     // 用过的英文词（候选或原样上屏）都自动加入学习列表
@@ -3390,8 +3458,7 @@ void CTextService::ToggleEnglish(ITfContext* pic) {
         // 所以上屏的是**编码本身**（wqvb 就是 wqvb），而不是它对应的汉字。
         const std::string code = m_composer.Code();      // 先留住：取消组合会清空 composer
         const std::wstring raw(code.begin(), code.end());
-        if (m_comp && m_context) CancelComposition(m_context);
-        if (!raw.empty()) CommitString(pic, raw);
+        if (!raw.empty()) CommitComposition(pic, raw);   // 一次编辑会话：组合串直接换成编码
         // 切到"英文直通"：不能把编码留在补全缓冲里 —— 否则下一个字母会进英文补全
         // （吃掉按键、弹候选），而不是直接落到文档里。这里全部清干净。
         m_engTyped.clear();
@@ -3668,10 +3735,7 @@ bool CTextService::PickSessionCandidate(ITfContext* pic, int displayIdx) {
     g_dict.Get().AddUserWord(code, w8, 0x7FFFFFFF);
     const bool saved = g_dict.Get().SaveUserWords(GetUserWordsPath());
     m_sessionWords.erase(m_sessionWords.begin() + (std::ptrdiff_t)pick);
-    if (m_comp) CancelComposition(pic);
-    CommitString(pic, word);
-    RememberRecentCommit(word);
-    m_candWnd.Hide();
+    CommitComposition(pic, word);   // 单会话替换组合串并上屏（Word 同一按键不允许两次同步编辑）
     LogLine(L"session word committed: %s (code=%hs saved=%d)", word.c_str(), code.c_str(), (int)saved);
     return true;
 }
@@ -3977,11 +4041,9 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
     }
     // Shift+字母（或 CapsLock）-> 进入"英文单词补全"模式（不是自由英文模式）
     if (vk >= 'A' && vk <= 'Z' && !m_engActive && !m_english && !caps && shift) {   // 大写锁定/英文直通：字母一律直通，不进补全
-        if (m_comp) CancelComposition(pic);   // 放弃正在进行的中文组码
         m_shiftDown = false;                  // 本次 Shift 不参与"单击"判定
         m_shiftUsed = true;
-        m_engActive = true;                   // 只开补全，不改 m_english
-        EngType(pic, LetterWithCase(vk, shift, caps));   // 首字母保留实际大小写
+        BeginEngTyping(pic, LetterWithCase(vk, shift, caps));   // 复用组合串，只开补全，不改 m_english
         *pfEaten = TRUE;
         return S_OK;
     }
@@ -4040,10 +4102,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
             const std::wstring text = m_zItems[(size_t)idx];
             m_zPending = false;
             m_zItems.clear();
-            if (m_comp) CancelComposition(pic);
-            CommitString(pic, text);
-            RememberRecentCommit(text);       // 选出来的内容也算"刚上屏"，下次 Z 能取到
-            m_candWnd.Hide();
+            CommitComposition(pic, text);     // 选出来的内容也算"刚上屏"，下次 Z 能取到
             LogLine(L"z pick idx=%d len=%zu", idx, text.size());
             *pfEaten = TRUE;
             return S_OK;
@@ -4103,9 +4162,8 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
             if ((size_t)pick < m_pyChars.size()) {
                 const std::wstring ch = m_pyChars[(size_t)pick];
                 const std::wstring code = m_pyCodes[(size_t)pick];
-                PyLookupEnd(pic);
-                CommitString(pic, ch);
-                RememberRecentCommit(ch);
+                PyLookupEnd(nullptr);        // 只清反查状态；组合串留给 CommitComposition 一次收掉
+                CommitComposition(pic, ch);
                 LogLine(L"pinyin pick '%ls' code=%ls", ch.c_str(), code.c_str());
             } else {
                 PyLookupEnd(pic);
@@ -4149,9 +4207,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
         if (vk == VK_ESCAPE) { ExitQuick(pic, true); *pfEaten = TRUE; return S_OK; }
         // 字母：转入英文单词补全（既有规则）
         if (vk >= 'A' && vk <= 'Z') {
-            ExitQuick(pic, true);
-            m_engActive = true;
-            EngType(pic, LetterWithCase(vk, shift, caps));
+            BeginEngTyping(pic, LetterWithCase(vk, shift, caps));
             *pfEaten = TRUE;
             return S_OK;
         }
@@ -4367,14 +4423,23 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPar
             wchar_t symChar = 0;
             if (ToUnicode(vk, (UINT)lParam, ksSym, &symChar, 1, 0) == 1 &&
                 symChar > 0x20 && symChar < 0x7F) {
-                if (deadCode) CancelComposition(pic);   // 空码：先清掉，只输出这个符号
-                else          handle(m_composer.SelectBest());   // 提交 #1 并结束组合串
                 LoadDataOnce();
                 std::wstring outSym;
-                if (m_punc.Map((char)symChar, wubi::PuncMode::ChineseHalf, outSym)) {
-                    CommitString(pic, outSym);
+                if (!m_punc.Map((char)symChar, wubi::PuncMode::ChineseHalf, outSym)) {
+                    outSym.assign(1, symChar);
+                }
+                if (deadCode) {
+                    // 空码：组合串是空的，直接把这一键换成符号并结束组合串（一次编辑会话）
+                    CommitComposition(pic, outSym);
                 } else {
-                    CommitString(pic, std::wstring(1, symChar));
+                    auto o = m_composer.SelectBest();
+                    if (o.act == wubi::Composer::Act::Committed) {
+                        // 第 1 候选和标点在同一次 SetText 里写入：Word 不允许同一按键里第二次同步编辑会话
+                        CommitText(pic, o.commit, o.commitCode, true, outSym);
+                    } else {
+                        handle(o);
+                        CommitComposition(pic, outSym);
+                    }
                 }
                 *pfEaten = TRUE;
                 return S_OK;
