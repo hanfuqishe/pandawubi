@@ -2380,8 +2380,8 @@ DLL 已改为权限不足时返回 `E_ACCESSDENIED`，不再静默假成功。
      一级汉字不藏；
    - `Lookup` 在 1–3 码时先只出单字并过滤，若无单字则放开词再过滤；
      过滤后为空就返回空（不再把生僻字还回去），"空码显示词组"由放开词这一步承担；
-   - "该字最长码"来自 `BuildCharCodes` 新维护的 `shortCodeChars_`（码长 < 4 的单字），
-     TSV 模式只统计非用户词。
+    - "该字最长码"来自 `BuildCharCodes` 新维护的 `shortCodeChars_`（码长 < 4 的单字），
+      TSV 模式只统计非用户词。
 3. **四码分档**（`Rank4` 重写）
    - 0 一级简码（`level1_`，一码就能出） → 1 只能四码打出的一级汉字 →
      2 词（含用户词/会话词） → 3 有更短码的一级汉字（`shortCodeChars_`） →
@@ -2401,3 +2401,19 @@ DLL 已改为权限不足时返回 `E_ACCESSDENIED`，不再静默假成功。
 
 实测：`khuj → 蹭 中间 中意…`、`tffh → 街 行走 选址…`、`ghgo → 下来 焉…`、
 `tfk` 不含 鹄、`tfkg` 含 鹄且排在词后；`aaaa → 工`、`trnt → 我`、`pg → 定 写…` 不变。
+
+## 二·三十七·二十一、3 码空码时提前放词组与非常用汉字（2027-01-02）
+
+用户补充规则：正常情况下非常用汉字与词组仍要四码才出，但如果 1–3 码已经"空码"
+（过滤后没有任何可显示的常用单字候选），就把词组与非常用汉字提前显示出来。
+
+实现（Windows `src/engine/wubi_engine.cpp` `Lookup()` 与 Linux
+`linux/panda_wubi/core.py` `Dictionary.lookup()` 同步）：
+
+- 1–3 码仍先 `LookupImpl(input, max, false)` 并 `stripUncommon`；只要还剩任意单字候选就照旧只出单字；
+- 只有这条路为空时才走 `LookupImpl(input, max, /*allowWords=*/true)`，且**不再过滤非常用字**，
+  直接返回（原先是过滤后返回，生僻字始终藏着）。
+
+实测：`abk` → 藬 / 䓧；`wqv` → 你好 / 您好 / … / 㑇；`abo` → 节煤 / 蒸烤 / 𦵸；
+有常用字的 3 码不变（`aak` → 戒，蓳 仍等全码；`tfkg` 才有 鹄）。
+Linux 单测新增 5 项（PASS=66），`tools/verify.ps1` 新增 3 项（全部通过）。

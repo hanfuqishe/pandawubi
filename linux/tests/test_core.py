@@ -56,6 +56,12 @@ check("g 一", words("g")[0] == "一")
 check("1~3码不出词", all(len(w) == 1 for w in words("wq")))
 check("四码去重", len(set(words("aaaa", 36))) == len(words("aaaa", 36)))
 check("不常用字1码隐藏", all(len(w) == 1 for w in words("a")))
+# 3 码已经空码（没有可显示的常用单字）：提前显示词组与非常用汉字
+check("3码空码提前出非常用字 abk", "藬" in words("abk"))
+check("3码空码词组与非常用字同现 wqv", "你好" in words("wqv") and "㑇" in words("wqv"))
+check("3码空码词组后跟非常用字 abo", "节煤" in words("abo") and "𦵸" in words("abo"))
+check("3码有常用字仍隐藏生僻字 aak", "戒" in words("aak") and "蓳" not in words("aak"))
+check("四码鹄可见 tfkg", "鹄" in words("tfkg"))
 
 # 用户词
 DICT.add_user_word("wq", "测试", 1)

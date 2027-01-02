@@ -333,11 +333,10 @@ std::vector<Candidate> Dictionary::Lookup(std::string_view input, size_t maxCand
         for (const auto& c : charsOnly) {
             if (Utf8CharCount(c.word) == 1) return charsOnly;
         }
-        auto all = LookupImpl(input, maxCandidates, /*allowWords=*/true);
-        stripUncommon(all);
-        // 不常用字只在全码时显示：即使最后只剩它们，也不在 1~3 码时露出来
-        // （用户规则 2：空码时宁可显示词组，生僻字留给第四码）。
-        return all;
+        // 1~3 码已经空码（没有任何常用单字候选）：提前放开词组与非常用汉字。
+        // 用户规则：正常时非常用汉字/词组只在四码显示；但空码时可直接显示，
+        // 否则用户看着空列表，而这些候选本来第四码就会出来。
+        return LookupImpl(input, maxCandidates, /*allowWords=*/true);
     }
     return LookupImpl(input, maxCandidates, /*allowWords=*/true);
 }

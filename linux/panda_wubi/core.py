@@ -466,8 +466,8 @@ class Dictionary:
             chars_only = [c for c in chars_only if not self._is_uncommon_hidden(c, len(input_code))]
             if any(len(c.word) == 1 for c in chars_only):
                 return chars_only
-            allc = self._lookup_impl(input_code, max_candidates, True)
-            return [c for c in allc if not self._is_uncommon_hidden(c, len(input_code))]
+            # 1~3 码已经空码（没有任何常用单字候选）：提前放开词组与非常用汉字。
+            return self._lookup_impl(input_code, max_candidates, True)
         return self._lookup_impl(input_code, max_candidates, True)
 
     def _collect_user_candidates(self, input_code, out, allow_words):

@@ -202,6 +202,12 @@ $out = & $cli $dict lookup tfk 2>&1 | Out-String
 Check '不常用字 3 码隐藏' ($out -notmatch '鹄') '二级字 鹄 只在 tfkg 全码显示'
 $out = & $cli $dict lookup tfkg 2>&1 | Out-String
 Check '不常用字全码可见' ($out -match '鹄\[tfkg') 'tfkg 里 鹄 出现（在词后）'
+$out = & $cli $dict lookup abk 2>&1 | Out-String
+Check '空码 3 码提前出非常用字' ($out -match '藬\[abkm') 'abk 没有可显示单字时提前放出生僻字 藬'
+$out = & $cli $dict lookup wqv 2>&1 | Out-String
+Check '空码 3 码词组与非常用字同现' ($out -match '你好\[wqvb' -and $out -match '㑇\[wqvg') 'wqv 空码时词组后跟非常用汉字'
+$out = & $cli $dict lookup aak 2>&1 | Out-String
+Check '有常用字 3 码仍隐藏生僻字' ($out -match '戒\[aak' -and $out -notmatch '蓳') 'aak 有常用字 戒，蓳 仍等全码'
 $uDup = Join-Path $ws 'build\user-dup.tsv'
 Set-Content -Path $uDup -Value "khuj`t蹭`t30000000" -Encoding UTF8
 $out = & $cli $dict usertest $uDup khuj 8 2>&1 | Out-String
