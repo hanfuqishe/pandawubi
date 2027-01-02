@@ -19,6 +19,8 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo
 # 缺 python3-gi-cairo 时这里会抛错，引擎会捕获并退回原生候选框
 gi.require_foreign("cairo")
 
+from . import placement
+
 
 def _rgb(v):
     return (((v >> 16) & 0xFF) / 255.0, ((v >> 8) & 0xFF) / 255.0, (v & 0xFF) / 255.0)
@@ -56,6 +58,7 @@ class CandidateWindow:
         self.vertical = True
         self.theme = "panda"
         self.theme_dir = ""
+        self.caret_h = placement.DEFAULT_CARET_H
         self.head = ""
         self.items = []
         self.labels = []
@@ -65,13 +68,17 @@ class CandidateWindow:
         self._rows = []
         self._w = 0
         self._h = 0
+        self._x = 0
+        self._y = 0
+        self._caret = (0, 0, 0, 0)
         self._brief_id = 0
         self._band_cache = {}
         self._metrics = None
 
     # ------------------------------------------------------------ 配置
     def configure(self, **kw):
-        for k in ("bg", "text", "border", "font_face", "font_pt", "vertical", "theme", "theme_dir"):
+        for k in ("bg", "text", "border", "font_face", "font_pt", "vertical", "theme",
+                  "theme_dir", "caret_h"):
             if k in kw and kw[k] is not None:
                 setattr(self, k, kw[k])
 
@@ -204,6 +211,53 @@ class CandidateWindow:
             return None
 
     # ------------------------------------------------------------ 显示
+    def _monitors(self):
+        """当前显示器矩形列表（逻辑像素）。取不到时退回整屏。"""
+        out = []
+        try:
+            disp = Gdk.Display.get_default()
+            if disp is not None:
+                for i in range(disp.get_n_monitors()):
+                    g = disp.get_monitor(i).get_geometry()
+                    out.append((int(g.x), int(g.y), int(g.width), int(g.height)))
+        except Exception:
+            out = []
+        if not out:
+            try:
+                screen = Gdk.Screen.get_default()
+                if screen is not None:
+                    out.append((0, 0, int(screen.get_width()), int(screen.get_height())))
+            except Exception:
+                pass
+        return out
+
+    def _position_for(self, caret):
+        """按光标矩形算出候选窗左上角；h 为 0 时按 caret_h 估算行高。"""
+        caret = placement.logical_caret(caret, self._scale())
+        return placement.place(caret, self._w, self._h, self._monitors(),
+                               default_h=self.caret_h)
+
+    def _scale(self):
+        """候选窗所在显示器的缩放（GDK 逻辑像素 -> X11 物理像素的倍数）。"""
+        try:
+            if self.win is not None:
+                s = int(self.win.get_scale_factor())
+                if s > 0:
+                    return s
+        except Exception:
+            pass
+        try:
+            disp = Gdk.Display.get_default()
+            if disp is not None:
+                pm = disp.get_primary_monitor()
+                if pm is not None:
+                    s = int(pm.get_scale_factor())
+                    if s > 0:
+                        return s
+        except Exception:
+            pass
+        return 1
+
     def show(self, head="", items=None, letter_labels=False, plain=False, pinned=None,
              caret=None, brief_ms=0):
         items = list(items or [])
@@ -225,37 +279,35 @@ class CandidateWindow:
         self.win.resize(int(w), int(h))
         self.win.set_size_request(int(w), int(h))
 
-        sw = sh = 0
-        try:
-            screen = Gdk.Screen.get_default()
-            sw = screen.get_width()
-            sh = screen.get_height()
-        except Exception:
-            pass
-        cx, cy, cw, ch = caret if caret else (0, 0, 0, 0)
-        x = int(cx)
-        y = int(cy + ch + 2)
-        if sh and y + h > sh:
-            y = int(cy - h - 2)
-        if sw:
-            if x + w > sw:
-                x = int(sw - w)
-            if x < 0:
-                x = 0
-        if y < 0:
-            y = 0
+        self._caret = caret if caret else (0, 0, 0, 0)
+        x, y = self._position_for(self._caret)
         self._x, self._y = x, y
         self.win.move(x, y)
         self.win.show_all()
         self.win.move(x, y)
-        try:
-            self.win.get_window().move(x, y)
-        except Exception:
-            pass
         self.win.queue_draw()
         self._cancel_brief()
         if brief_ms > 0:
             self._brief_id = GLib.timeout_add(int(brief_ms), self._brief_cb)
+
+    def reposition(self, caret):
+        """光标移动时把已显示的候选窗跟过去（不重算内容）。"""
+        self._caret = caret if caret else (0, 0, 0, 0)
+        if self.win is None or self._w <= 0 or self._h <= 0:
+            return
+        try:
+            if not self.win.get_visible():
+                return
+        except Exception:
+            return
+        try:
+            x, y = self._position_for(self._caret)
+            if (x, y) == (self._x, self._y):
+                return
+            self._x, self._y = x, y
+            self.win.move(x, y)
+        except Exception:
+            pass
 
     def hide(self):
         self._cancel_brief()

@@ -155,6 +155,7 @@ class PandaEngine(IBus.EngineSimple):
         self.trad_enabled = False
         self.settings = config.Settings().load()
         self.caret = (0, 0, 0, 0)
+        self._caret_logged_no_height = False
         self.gate_pending = False
         self.recent_commits = []      # 最近 4 次上屏（旧的在前）
         self.recent_chars = []        # 最近上屏的字符（供自定义词组 ← 回取）
@@ -325,7 +326,8 @@ class PandaEngine(IBus.EngineSimple):
                                font_face=s.CandFontFace or "",
                                font_pt=int(s.CandFontPt),
                                vertical=bool(s.CandVertical),
-                               theme=s.Theme, theme_dir=config.theme_dir())
+                               theme=s.Theme, theme_dir=config.theme_dir(),
+                               caret_h=int(getattr(s, "CaretHeight", 20)))
 
     def _maybe_reload(self, now=None):
         now = time.monotonic() if now is None else now
@@ -1169,9 +1171,26 @@ class PandaEngine(IBus.EngineSimple):
 
     def do_set_cursor_location(self, x, y, w, h):
         try:
-            self.caret = (int(x), int(y), int(w), int(h))
+            rect = (int(x), int(y), int(w), int(h))
         except Exception:
-            pass
+            return
+        # 全零不是真实光标：部分客户端（XIM 一系，如 winit/eframe 的 WordCraft）在
+        # focus-in 时会送 (0,0,0,0)，保留上一次有效值，免得候选窗跳到屏幕左上角。
+        if rect[0] <= 0 and rect[1] <= 0 and rect[2] <= 0 and rect[3] <= 0:
+            return
+        if rect == self.caret:
+            return
+        self.caret = rect
+        if rect[3] <= 0 and not self._caret_logged_no_height:
+            self._caret_logged_no_height = True
+            log("caret %s 没有高度（XIM 客户端？），按 CaretHeight 估算行高" % (rect,))
+        # XIM 客户端只送 spot 的 x/y（w/h 恒为 0），candwin 内按 caret_h 估算行高；
+        # 候选窗已经显示时立刻跟过去，光标移动（点击/方向键/滚动/回流）不用等按键。
+        if self._cw is not None and self._use_custom():
+            try:
+                self._cw.reposition(self.caret)
+            except Exception:
+                log("cursor reposition failed: " + traceback.format_exc())
 
     def do_focus_in(self):
         self._enabled = True

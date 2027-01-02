@@ -8,6 +8,7 @@ ROOT = os.path.normpath(os.path.join(HERE, ".."))
 sys.path.insert(0, ROOT)
 
 from panda_wubi import core  # noqa: E402
+from panda_wubi import placement  # noqa: E402
 
 DATA = os.environ.get("WUBI_DATA_DIR") or ""
 if not DATA or not os.path.isfile(os.path.join(DATA, "dict-rime.bin")):
@@ -122,6 +123,46 @@ check("英文大小写", core.apply_case("hello", "HEL") == "HELLO")
 
 # 全角半角
 check("半角", core.to_half_width("，。！ＡＢＣ１２３") == ",.!ABC123")
+
+# 候选窗定位（光标跟随）
+MON_ONE = [(0, 0, 1920, 1080)]
+MON_TWO = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)]
+MON_SHORT = [(0, 0, 800, 200)]
+
+# XIM 客户端（winit/eframe，如 WordCraft）只送 spot 的 x/y，w/h 恒为 0：
+# 不能按 y+2 贴住光标顶部，要按「光标顶部 + 估算行高」落在整行下方。
+check("caret 高度为0补估算值", placement.normalize_caret((100, 200, 0, 0)) == (100, 200, 0, 20))
+check("XIM 光标不压住文字行", placement.place((100, 200, 0, 0), 200, 100, MON_ONE) == (100, 222))
+# 真实光标矩形（Firefox/GTK）行为不变：光标底边下方
+check("真实光标矩形", placement.place((100, 200, 2, 18), 200, 100, MON_ONE) == (100, 220))
+# 自定义估算行高
+check("估算行高可配置", placement.place((100, 200, 0, 0), 200, 100, MON_ONE, default_h=32) == (100, 234))
+# 下方放不下：翻到光标上方
+check("下方放不下翻到上方", placement.place((100, 1000, 2, 18), 200, 100, MON_ONE) == (100, 898))
+# 上方也放不下（显示器很矮）：夹回可见区域，不丢到负坐标
+check("翻转溢出仍留在屏内", placement.place((100, 30, 2, 18), 200, 200, MON_SHORT) == (100, 4))
+# 右边缘夹取
+check("右侧夹取", placement.place((1900, 200, 2, 18), 300, 100, MON_ONE) == (1616, 220))
+# 多显示器：用光标所在的那一块判断翻转，而不是虚拟屏包围盒
+check("多屏下方放不下", placement.place((100, 1000, 2, 18), 200, 100, MON_TWO) == (100, 898))
+check("多屏右屏贴边", placement.place((3800, 200, 2, 18), 300, 100, MON_TWO) == (3536, 220))
+check("多屏左屏贴边不越界", placement.place((0, 200, 2, 18), 300, 100, MON_TWO) == (4, 220))
+# 光标落在显示器缝隙里：选最近的一块
+check("缝隙取最近显示器", placement.pick_monitor((1905, 500, 2, 18), MON_TWO) in MON_TWO)
+# 无显示器信息时只按光标算，不夹取
+check("无显示器信息", placement.place((1900, 200, 2, 18), 300, 100) == (1900, 220))
+# 坏输入不炸
+check("坏 caret 不炸", placement.place(None, 200, 100, MON_ONE) == (0, 0))
+check("坏 caret 规整", placement.normalize_caret(("x", 1, 2, 3)) is None)
+
+# XIM 光标是 X11 物理像素（XWayland 缩放下是逻辑坐标的 scale 倍）：
+# w/h 为 0 的 XIM caret 先换算回逻辑坐标，再定位；真实矩形（Firefox/GTK）不动。
+check("XIM 物理坐标转逻辑", placement.logical_caret((1977, 1098, 0, 0), 2) == (988, 549, 0, 0))
+check("XIM 换算后定位", placement.place(
+    placement.logical_caret((1977, 1098, 0, 0), 2), 300, 200, [(0, 0, 2560, 1440)]) == (988, 571))
+check("XIM 缩放为1不换算", placement.logical_caret((1977, 1098, 0, 0), 1) == (1977, 1098, 0, 0))
+check("真实矩形不换算", placement.logical_caret((100, 200, 2, 18), 2) == (100, 200, 2, 18))
+check("logical_caret 坏输入不炸", placement.logical_caret(("x", 1, 2, 3), 2) == ("x", 1, 2, 3))
 
 print("PASS=%d FAIL=%d" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

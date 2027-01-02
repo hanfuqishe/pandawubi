@@ -101,6 +101,7 @@ class Settings:
         self.CandTextColor = 0x202028
         self.CandInset = 1
         self.CandFontFace = ""
+        self.CaretHeight = 20
         self.Theme = "panda"
         self.HotkeyTrad = "Ctrl+J"
         self.HotkeyEng = "Ctrl+Shift+E"
@@ -152,6 +153,8 @@ class Settings:
                 self.CandInset = 1 if _to_int(v, 1) else 0
             elif kl == "candfontface":
                 self.CandFontFace = v
+            elif kl == "caretheight":
+                self.CaretHeight = max(8, min(64, _to_int(v, 20)))
             elif kl == "theme":
                 self.Theme = v.lower() if v.lower() in THEMES else "panda"
             elif kl == "hotkeytrad":
@@ -175,6 +178,7 @@ class Settings:
                  "CandTextColor=#%06X" % (self.CandTextColor & 0xFFFFFF),
                  "CandInset=%d" % self.CandInset,
                  "CandFontFace=%s" % self.CandFontFace,
+                 "CaretHeight=%d" % self.CaretHeight,
                  "Theme=%s" % self.Theme,
                  "HotkeyTrad=%s" % self.HotkeyTrad,
                  "HotkeyEng=%s" % self.HotkeyEng,

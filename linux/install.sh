@@ -79,6 +79,9 @@ if [ -n "${SUDO_USER:-}" ]; then
     if [ -S "/run/user/$SUID/bus" ] && command -v gsettings >/dev/null 2>&1; then
         GS="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$SUID/bus XDG_RUNTIME_DIR=/run/user/$SUID gsettings"
         CUR=$(su -s /bin/sh -c "$GS get org.gnome.shell enabled-extensions" "$SUDO_USER" 2>/dev/null || true)
+        # NEW 先初始化为空：扩展已在 enabled-extensions 里时下面的 case 走 `;;` 分支
+        # 不会赋值，而脚本开着 set -u，未初始化就会以 "NEW: parameter not set" 中断。
+        NEW=""
         case "$CUR" in
             *"$EXT_NAME"*) ;;
             "@as []"|"[]"|"@as [ ]") NEW="['$EXT_NAME']" ;;

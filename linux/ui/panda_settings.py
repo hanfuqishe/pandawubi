@@ -178,6 +178,19 @@ class SettingsWindow(Gtk.Window):
         row.pack_start(lb2, False, False, 0); row.pack_start(self.sp_pt, False, False, 0)
         p.pack_start(row, False, False, 6)
 
+        # 客户端只报光标 x/y 而不报高度时（XIM 一系，如 winit/WordCraft）按这个估算行高，
+        # 用它决定候选窗落在光标下方多远。
+        row = Gtk.Box(spacing=18)
+        lb3 = Gtk.Label(label="光标高度")
+        lb3.set_size_request(96, -1)
+        self.sp_caret = Gtk.SpinButton.new_with_range(8, 64, 1)
+        self.sp_caret.set_value(int(getattr(self.s, "CaretHeight", 20)))
+        lb4 = Gtk.Label(label="像素，客户端未报光标高度时用于定位候选窗")
+        row.pack_start(lb3, False, False, 0)
+        row.pack_start(self.sp_caret, False, False, 0)
+        row.pack_start(lb4, False, False, 0)
+        p.pack_start(row, False, False, 6)
+
         self.cb_face = Gtk.ComboBoxText.new_with_entry()
         fams = []
         try:
@@ -344,6 +357,7 @@ class SettingsWindow(Gtk.Window):
         s.TradChinese = 1 if self.trad.get_active() else 0
         s.CandCount = int(self.sp_count.get_value())
         s.CandFontPt = int(self.sp_pt.get_value())
+        s.CaretHeight = int(self.sp_caret.get_value())
         s.CandFontFace = self.cb_face.get_child().get_text().strip()
         active = self.cb_theme.get_active()
         if 0 <= active < len(self._theme_ids):
