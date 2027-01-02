@@ -16,7 +16,7 @@ linux/
   ui/
     panda_settings.py  GTK3 设置窗口（输入/外观/热键/词库/数据五个标签页）
     panda_phrase.py    自定义短语窗口（编码 + 短语，写入 user.tsv）
-    panda_tray.py      托盘（Ayatana AppIndicator；状态图标：熊猫/a/A/繁；右键菜单）
+    panda_tray.py      托盘（Ayatana AppIndicator；状态图标：熊猫/a/A/繁；仅当前输入源为熊猫五笔时显示；右键菜单）
   icons/            托盘/应用图标（128px，蓝色主题底；sizes/ 下为 16/24/32/48/64/128 多尺寸）
   extension/panda-wubi@hanfu/  GNOME Shell 顶栏扩展（用状态图标替代输入源“中”字）
   themes/           4 套候选窗底图（panda/cat/dog/crane *_band.png）
@@ -73,7 +73,7 @@ sudo sh linux/install.sh
 | Ctrl+J 简繁切换（配置可改），候选/拼音结果同步转繁体 | 支持 |
 | 英文补全（Shift+字母进入，空格选 1 号 + 空格、回车原样、1-9 选号、Backspace/Esc），提交即学习到 `eng_user.txt` | 支持；进入方式是 Shift+字母（与 Windows 相同） |
 | 会话学习词（连续单字自动拼 2–4 字词，4 码显示、选中入 user.tsv、退格撤销） | 支持 |
-| 托盘/顶栏状态图标：蓝底主题熊猫 / a（英文）/ A（大写锁定）/ 繁（繁体） | 支持；CapsLock 轮询 Xkb；英文/繁体来自引擎 state.json 或菜单即时切换；顶栏由 GNOME Shell 扩展 `panda-wubi@hanfu` 提供，需注销重登一次 |
+| 托盘/顶栏状态图标：蓝底主题熊猫 / a（英文）/ A（大写锁定）/ 繁（繁体） | 支持；CapsLock 轮询 Xkb；英文/繁体来自引擎 state.json 或菜单即时切换；顶栏由 GNOME Shell 扩展 `panda-wubi@hanfu` 提供，需注销重登一次；切换到其它输入源时顶栏/托盘图标隐藏 |
 | 4 主题 + 候选窗底图、圆角、候选点击、右键菜单（中英/简繁/设置/短语/关于） | 自绘 GTK 候选窗（与 Windows 版外观一致）；Wayland 会话经 XWayland 显示自绘窗，无 X11 可用时回退 GNOME 原生 IBus 候选框 |
 | Shift 单击切换中/英 | **IBus 客户端不会把纯 Shift 按键事件交给引擎**，Linux 版用可配置快捷键 `Ctrl+Shift+E`（默认）+ 托盘「中文输入」/候选窗右键/托盘菜单替代；Windows 版行为不变 |
 | 设置窗口（输入/外观/热键/词库/数据） | GTK3 设置窗口：标签页、三个颜色选择、主题、字号、候选个数/竖排、热键录制、词库下拉、数据目录只读与打开、保存后热重载 |

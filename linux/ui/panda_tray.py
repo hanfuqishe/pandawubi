@@ -15,7 +15,7 @@ try:
     from gi.repository import AyatanaAppIndicator3 as AppIndicator3
 except Exception:
     AppIndicator3 = None
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from panda_wubi import config
 from panda_wubi import __version__ as VERSION
@@ -81,6 +81,12 @@ class TrayApp:
         self._pending = {}
         self._pending_until = 0.0
         self._menu = None
+        self._input_settings = None
+        try:
+            self._input_settings = Gio.Settings.new("org.gnome.desktop.input-sources")
+        except Exception:
+            self._input_settings = None
+        self._visible = None
         self._read_state()
         self._build()
 
@@ -160,6 +166,36 @@ class TrayApp:
         if self.trad:
             return "繁体"
         return "中文（简体）"
+
+    def _panda_source_active(self):
+        """当前 GNOME 输入源是不是熊猫五笔；不是时托盘图标隐藏。"""
+        s = self._input_settings
+        if s is None:
+            return True
+        try:
+            sources = s.get_value("sources").unpack()
+            current = s.get_uint("current")
+            for i, (typ, ident) in enumerate(sources):
+                if typ == "ibus" and ident == "panda":
+                    return i == current
+        except Exception:
+            pass
+        return True
+
+    def _apply_visibility(self):
+        visible = self._panda_source_active()
+        if visible == self._visible:
+            return
+        self._visible = visible
+        try:
+            if self._ind is not None:
+                self._ind.set_status(
+                    AppIndicator3.IndicatorStatus.ACTIVE if visible
+                    else AppIndicator3.IndicatorStatus.PASSIVE)
+            elif hasattr(self, "_status_icon"):
+                self._status_icon.set_visible(visible)
+        except Exception:
+            pass
 
     def _icon_name(self):
         if self.caps:
@@ -342,6 +378,7 @@ class TrayApp:
     def _tick(self):
         self._reload_config()
         self._read_state()
+        self._apply_visibility()
         self.caps = caps_on()
         self.refresh()
         if self._ind is None:
