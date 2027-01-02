@@ -17,7 +17,7 @@ import struct
 import time
 
 K_PINNED_WEIGHT = 0x7FFFFFFF
-WUBI_VERSION = "1.2.0"
+WUBI_VERSION = "1.2.1"
 
 
 # ---------------------------------------------------------------- 基础
