@@ -254,8 +254,8 @@ class SettingsWindow(Gtk.Window):
         self._row(p, "中英切换", self.hk_eng)
         for txt in ("点一下，再按组合键；Esc 取消录制。",
                     "组合键必须带 Ctrl / Alt / Win 之一。",
-                    "IBus 不会把 Shift 单击事件交给输入法，所以 Linux 版改用这个热键",
-                    "或托盘菜单切换中/英，其余行为与 Windows 版一致。"):
+                    "单击 Shift（左/右）也可切换中/英；少数 XIM 客户端不转发纯 Shift，",
+                    "这时可用上面的热键或托盘菜单切换，其余行为与 Windows 版一致。"):
             h = Gtk.Label(label=txt, xalign=0.0)
             h.set_margin_start(10)
             h.set_margin_top(4)

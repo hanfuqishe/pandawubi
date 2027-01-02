@@ -147,6 +147,6 @@ cat <<'EOF'
        ibus restart
      然后重新选择一次输入源。
   说明：X11/Wayland 会话下均使用自绘的熊猫主题候选窗（Wayland 经
-  XWayland，X11 授权不可用时回退 GNOME 原生候选框）。Shift 单击切换
-  中/英在 IBus 下不可用，默认快捷键为 Ctrl+Shift+E，可在设置里修改。
+  XWayland，X11 授权不可用时回退 GNOME 原生候选框）。单击 Shift（左/右）
+  切换中/英，另有可配置快捷键 Ctrl+Shift+E（设置里可改）。
 EOF

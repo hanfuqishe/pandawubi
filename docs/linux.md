@@ -41,6 +41,9 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-ayatanaappind
 sudo sh linux/install.sh
 ```
 
+如果下载的是 Release 发布包 `PandaWubi-Linux-1.2.0.tar.gz`（已随包附带 data 大文件），解压后在包根目录
+`PandaWubi-Linux-1.2.0/` 执行 `sudo sh linux/install.sh` 即可，无需再手工准备词库。
+
 安装位置：
 
 | 路径 | 内容 |

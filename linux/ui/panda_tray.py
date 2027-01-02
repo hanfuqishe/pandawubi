@@ -366,7 +366,7 @@ class TrayApp:
             "Linux 版（IBus 引擎）\n\n"
             "五笔86输入法：四码出词、一级简码、Z 拼音反查、便捷输入、简繁切换、\n"
             "用户词与会话学习、英文补全、候选窗主题。\n\n"
-            "切换中/英：Ctrl+Shift+E 或托盘菜单；简繁：Ctrl+J。\n"
+            "切换中/英：单击 Shift、Ctrl+Shift+E 或托盘菜单；简繁：Ctrl+J。\n"
             "右键候选窗：菜单。")
         dlg.set_title("关于 熊猫五笔")
         dlg.connect("response", lambda d, r: d.destroy())

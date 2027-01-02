@@ -9,8 +9,8 @@ Windows 11 上的**自研 TSF 五笔输入法**（五笔86），同时提供 **U
 - 免安装也可用：`regsvr32` 两个 DLL 即可
 
 > **下载**：[最新安装包（GitHub Releases）](https://github.com/hanfuqishe/pandawubi/releases/latest)
-> · 直接下载 [PandaWubi-Setup-1.1.4.exe](https://github.com/hanfuqishe/pandawubi/releases/download/v1.1.4/PandaWubi-Setup-1.1.4.exe)（8.3 MB）
-> · Linux 版：`linux/install.sh`（IBus 引擎 + GTK 设置/短语/托盘，见下文「Linux（Ubuntu）版」）
+> · Windows：直接下载 [PandaWubi-Setup-1.2.0.exe](https://github.com/hanfuqishe/pandawubi/releases/download/v1.2.0/PandaWubi-Setup-1.2.0.exe)（8.4 MB）
+> · Linux：直接下载 [PandaWubi-Linux-1.2.0.tar.gz](https://github.com/hanfuqishe/pandawubi/releases/download/v1.2.0/PandaWubi-Linux-1.2.0.tar.gz)（含词库大文件；解压后 `sudo sh linux/install.sh`）
 
 ---
 
@@ -18,7 +18,7 @@ Windows 11 上的**自研 TSF 五笔输入法**（五笔86），同时提供 **U
 
 ### 方式一：安装包（推荐）
 
-下载 `PandaWubi-Setup-1.1.4.exe`（约 8.3 MB，Inno Setup 打包），双击安装：
+下载 `PandaWubi-Setup-1.2.0.exe`（约 8.4 MB，Inno Setup 打包），双击安装：
 
 | 项 | 内容 |
 |---|---|
@@ -53,7 +53,7 @@ regsvr32.exe /s panda_tsf.dll
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\build-setup.ps1
-# 产物：dist\PandaWubi-Setup-1.1.4.exe
+# 产物：dist\PandaWubi-Setup-1.2.0.exe
 ```
 
 需要 **Inno Setup 6**（`C:\Program Files (x86)\Inno Setup 6\ISCC.exe`）。
